@@ -24,7 +24,7 @@ Run commands from the **repository root** so relative paths resolve.
 | `internal/secretstore/` | In-memory **secret values**; loads **`secrets.csv`** (and optional `secrets.json`) at startup |
 | `internal/secretsmanager/` | **AWS Secrets Manager** API operations |
 | `internal/paramstore/` | In-memory **SSM parameters**; loads **`parameters.csv`** (and optional `parameters.json`) at startup |
-| `internal/ssm/` | **AWS SSM** Parameter Store–style API (`GetParameter`, `PutParameter`) |
+| `internal/ssm/` | **AWS SSM** Parameter Store–style API (`GetParameter`, `PutParameter`, `DeleteParameter`, `DescribeParameters`, parameter tags) |
 | `test/test-aws-cli.sh` | Smoke test (waits for Twister; AWS CLI **Secrets Manager** + **SSM**) |
 | `test/test-lambda-cli.sh` | Lambda smoke: **`docker build`** ( **`test/Dockerfile.lambda-smoke`** ), `aws lambda create-function` + `invoke` + delete |
 | `test/get_secret_boto3.py` | **Python + boto3** example: `get-secret-value` to stdout |
@@ -332,13 +332,15 @@ name,region,value,type,version,lastModified
 /twister/demo,us-east-1,from-parameters-csv,String,1,2020-01-15T12:00:00Z
 ```
 
-**Columns:** `name` (full parameter name, often a path such as `/app/config`); `value`; optional `region` (empty → `us-east-1`); optional `type` (`String`, `StringList`, or `SecureString`, default `String`); optional `version` (integer, default `1`); optional `lastModified` (RFC3339). **GetParameter** only returns a value when the SigV4 signing **region** matches the row. Without a header, the default column order is: name, value, optional region, optional type, optional version, optional lastModified.
+**Columns:** `name` (full parameter name, often a path such as `/app/config`); `value`; optional `region` (empty → `us-east-1`); optional `type` (`String`, `StringList`, or `SecureString`, default `String`); optional `version` (integer, default `1`); optional `lastModified` (RFC3339). After a Twister write, the CSV also includes optional `description`, `dataType`, `tier`, `allowedPattern`, `keyId`, and `tags` (JSON object). **GetParameter** only returns a value when the SigV4 signing **region** matches the row. Without a header, the default column order is: name, value, optional region, optional type, optional version, optional lastModified.
 
-`parameters.json` (optional array of objects) may include `name`, `region`, `value`, `type`, `version`, and `lastModified` (RFC3339 string or Unix seconds as a number).
+`parameters.json` (optional array of objects) may include `name`, `region`, `value`, `type`, `version`, `lastModified` (RFC3339 string or Unix seconds as a number), plus optional `description`, `dataType`, `tier`, `allowedPattern`, `keyId`, and `tags`.
 
 **GetParameter** accepts a **Name** or an **`arn:aws:ssm:…:parameter/…`** ARN; the ARN’s region must match the request signing region. For **`SecureString`**, the request must set **`WithDecryption`** to **`true`** or Twister returns an error (same rule as AWS).
 
-**PutParameter** writes through to **`parameters.csv`** (full file replace, like `CreateSecret`). **`Overwrite`** defaults to false: creating a name that already exists in that region returns **`ParameterAlreadyExists`**. Updates set a new **Version** and **LastModifiedDate**.
+**PutParameter** writes through to **`parameters.csv`** (full file replace, like `CreateSecret`). **`Overwrite`** defaults to false: creating a name that already exists in that region returns **`ParameterAlreadyExists`**. Updates set a new **Version** and **LastModifiedDate**. Create may include **`Tags`**, **`Description`**, **`Tier`**, and **`DataType`**.
+
+**DeleteParameter**, **DescribeParameters** (including `ParameterFilters` with `Key=Name`), **ListTagsForResource**, **AddTagsToResource**, and **RemoveTagsFromResource** (`ResourceType=Parameter`) are implemented so Terraform `aws_ssm_parameter` can refresh, tag, and destroy parameters.
 
 ### Test with AWS CLI (Parameter Store)
 
@@ -362,6 +364,37 @@ aws ssm put-parameter \
 ```
 
 To update an existing name, add **`--overwrite`**.
+
+### Terraform
+
+Point the HashiCorp AWS provider at Twister. The provider calls **STS** `GetCallerIdentity` during configuration, then the resource APIs below.
+
+```hcl
+provider "aws" {
+  region                  = "us-east-1"
+  access_key              = "AKIA..."
+  secret_key              = "..."
+  skip_metadata_api_check = true
+
+  endpoints {
+    sts = "http://127.0.0.1:8080"
+    ssm = "http://127.0.0.1:8080"
+    sqs = "http://127.0.0.1:8080"
+  }
+}
+
+resource "aws_ssm_parameter" "demo" {
+  name  = "/tf/demo"
+  type  = "String"
+  value = "hello"
+}
+
+resource "aws_sqs_queue" "demo" {
+  name = "tf-demo-queue"
+}
+```
+
+`aws_ssm_parameter` and `aws_sqs_queue` create, refresh, update, and destroy against Twister. The AWS provider still waits through its SQS create/delete confirmation polls, so queue apply and destroy take longer than the SSM parameter even though Twister is immediately consistent.
 
 ### S3 (buckets on disk)
 
@@ -425,9 +458,9 @@ Same as **`go test ./...`**.
 ## Notes
 
 - **Secrets Manager:** **`secretsmanager.GetSecretValue`** and **`secretsmanager.CreateSecret`** (with `SecretString`; upsert by name) are implemented. Other `X-Amz-Target` values for that service return error-shaped JSON. Unregistered **service** names in `X-Amz-Target` are rejected.
-- **Parameter Store (SSM):** **`ssm.GetParameter`** and **`ssm.PutParameter`** are implemented for `String` / `StringList` / `SecureString` (with the `WithDecryption` rule above). Other SSM operations are not implemented yet.
+- **Parameter Store (SSM):** **`ssm.GetParameter`**, **`ssm.PutParameter`**, **`ssm.DeleteParameter`**, **`ssm.DescribeParameters`**, and parameter tag APIs are implemented for `String` / `StringList` / `SecureString` (with the `WithDecryption` rule above). Other SSM operations are not implemented yet.
 - **S3:** path-style **`PUT/GET/HEAD/DELETE`**: **CreateBucket** / **DeleteBucket** on `/{bucket}`; **PutObject** / **GetObject** / **DeleteObject** on `/{bucket}/{key}` (arbitrary `key` depth under **`s3DataPath`/`{region}`/`{bucket}`**). `GET`/`DELETE` a bucket name alone (list / empty delete semantics) is not fully modeled.
-- **SQS:** per-region queue JSON files; clients use credential scope **`sqs`**. S3 can enqueue **S3 event** payloads to a queue; see the repo’s SQS implementation for supported operations. Optional **SQS → Lambda** mapping: **`docs/LAMBDA.md`**. Terraform **`aws_sqs_queue`** uses **`CreateQueue`**, **`GetQueueAttributes`**, **`SetQueueAttributes`**, tags, and **`DeleteQueue`**.
+- **SQS:** per-region queue JSON files; clients use credential scope **`sqs`**. S3 can enqueue **S3 event** payloads to a queue; see the repo’s SQS implementation for supported operations. Optional **SQS → Lambda** mapping: **`docs/LAMBDA.md`**. Terraform **`aws_sqs_queue`** uses **`CreateQueue`**, **`GetQueueAttributes`**, **`SetQueueAttributes`**, tags, and **`DeleteQueue`**. JSON error responses include the `x-amzn-query-error` header so the AWS SDK reports Query-compatible codes such as `AWS.SimpleQueueService.NonExistentQueue`.
 - **STS:** **`GetCallerIdentity`** on the Query API (form body). The credential scope must be **`sts`**.
 - **Lambda:** subset of the **`Lambda_20150331`** control/invoke API; **Docker** required on the host. See **`docs/LAMBDA.md`** and **`internal/lambda`**.
 - **IAM:** **`CreateAccessKey`** on the Query API (form body). The credential scope must be **`iam`**, not `secretsmanager` or `ssm`.

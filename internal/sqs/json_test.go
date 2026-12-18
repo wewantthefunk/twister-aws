@@ -183,6 +183,18 @@ func TestHandleAmzJSON_terraformQueueLifecycle(t *testing.T) {
 	if !bytes.Contains(w.Body.Bytes(), []byte("QueueDoesNotExist")) {
 		t.Fatalf("expected QueueDoesNotExist, got %s", w.Body.String())
 	}
+	if got := w.Header().Get("x-amzn-query-error"); got != "AWS.SimpleQueueService.NonExistentQueue;Sender" {
+		t.Fatalf("query error header: %q", got)
+	}
+}
+
+func TestJSONQueryErrorHeader(t *testing.T) {
+	if got := jsonQueryErrorHeader("com.amazonaws.sqs#QueueDoesNotExist", http.StatusBadRequest); got != "AWS.SimpleQueueService.NonExistentQueue;Sender" {
+		t.Fatalf("missing queue: %q", got)
+	}
+	if got := jsonQueryErrorHeader("com.amazonaws.sqs#ServiceFailure", http.StatusInternalServerError); got != "ServiceFailure;Receiver" {
+		t.Fatalf("server error: %q", got)
+	}
 }
 
 func TestRequestBaseURL(t *testing.T) {

@@ -3,8 +3,10 @@ package paramstore
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -23,22 +25,34 @@ func NormalizeRegion(s string) string {
 }
 
 type fileEntry struct {
-	Name         string          `json:"name"`
-	Region       string          `json:"region,omitempty"`
-	Value        string          `json:"value"`
-	Type         string          `json:"type,omitempty"`
-	Version      int             `json:"version"`
-	LastModified json.RawMessage `json:"lastModified,omitempty"`
+	Name           string            `json:"name"`
+	Region         string            `json:"region,omitempty"`
+	Value          string            `json:"value"`
+	Type           string            `json:"type,omitempty"`
+	Version        int               `json:"version"`
+	LastModified   json.RawMessage   `json:"lastModified,omitempty"`
+	Description    string            `json:"description,omitempty"`
+	DataType       string            `json:"dataType,omitempty"`
+	Tier           string            `json:"tier,omitempty"`
+	AllowedPattern string            `json:"allowedPattern,omitempty"`
+	KeyID          string            `json:"keyId,omitempty"`
+	Tags           map[string]string `json:"tags,omitempty"`
 }
 
 // ParameterRecord is one SSM parameter (PutParameter / GetParameter).
 type ParameterRecord struct {
-	Region       string
-	Name         string
-	Type         string
-	Value        string
-	Version      int
-	LastModified time.Time
+	Region         string
+	Name           string
+	Type           string
+	Value          string
+	Version        int
+	LastModified   time.Time
+	Description    string
+	DataType       string
+	Tier           string
+	AllowedPattern string
+	KeyID          string
+	Tags           map[string]string
 }
 
 // Store holds mock parameters by (region, name).
@@ -71,6 +85,13 @@ func (s *Store) putLocked(rec *ParameterRecord) {
 	if cp.LastModified.IsZero() {
 		cp.LastModified = time.Now().UTC()
 	}
+	if cp.DataType == "" {
+		cp.DataType = "text"
+	}
+	if cp.Tier == "" {
+		cp.Tier = "Standard"
+	}
+	cp.Tags = maps.Clone(cp.Tags)
 	if s.byKey == nil {
 		s.byKey = make(map[string]*ParameterRecord)
 	}
@@ -96,8 +117,57 @@ func (s *Store) getLocked(region, name string) *ParameterRecord {
 	if r == nil {
 		return nil
 	}
+	return cloneRecord(r)
+}
+
+func cloneRecord(r *ParameterRecord) *ParameterRecord {
+	if r == nil {
+		return nil
+	}
 	cp := *r
+	cp.Tags = maps.Clone(r.Tags)
 	return &cp
+}
+
+// ListInRegion returns copies of parameters in the signing region, sorted by name.
+func (s *Store) ListInRegion(region string) []*ParameterRecord {
+	if s == nil {
+		return nil
+	}
+	rr := NormalizeRegion(region)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []*ParameterRecord
+	for _, rec := range s.byKey {
+		if rec != nil && rec.Region == rr {
+			out = append(out, cloneRecord(rec))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// DeleteInRegion removes a parameter by name or ARN in the request region.
+func (s *Store) DeleteInRegion(nameOrARN, requestRegion string) bool {
+	if s == nil {
+		return false
+	}
+	name, arnR := NameAndRegionFromID(nameOrARN)
+	if name == "" {
+		return false
+	}
+	if arnR != "" && !strings.EqualFold(NormalizeRegion(arnR), NormalizeRegion(requestRegion)) {
+		return false
+	}
+	rr := NormalizeRegion(requestRegion)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := regionNameKey(rr, name)
+	if _, ok := s.byKey[k]; !ok {
+		return false
+	}
+	delete(s.byKey, k)
+	return true
 }
 
 // NameAndRegionFromID parses a plain parameter name or an
@@ -203,12 +273,18 @@ func LoadParametersJSON(path string, store *Store) error {
 			mod = time.Now().UTC()
 		}
 		store.putLocked(&ParameterRecord{
-			Region:       NormalizeRegion(e.Region),
-			Name:         e.Name,
-			Type:         t,
-			Value:        e.Value,
-			Version:      v,
-			LastModified: mod,
+			Region:         NormalizeRegion(e.Region),
+			Name:           e.Name,
+			Type:           t,
+			Value:          e.Value,
+			Version:        v,
+			LastModified:   mod,
+			Description:    e.Description,
+			DataType:       e.DataType,
+			Tier:           e.Tier,
+			AllowedPattern: e.AllowedPattern,
+			KeyID:          e.KeyID,
+			Tags:           e.Tags,
 		})
 	}
 	return nil

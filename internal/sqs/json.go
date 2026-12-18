@@ -586,7 +586,32 @@ func writeJSON1Err(w http.ResponseWriter, status int, typeURI, message, requestI
 		// e.g. com.amazonaws.sqs#InvalidAction
 		w.Header().Set("x-amzn-ErrorType", typeURI)
 	}
+	// SQS JSON is awsQueryCompatible: SDK ErrorCode() comes from this header
+	// (e.g. AWS.SimpleQueueService.NonExistentQueue), which Terraform matches.
+	w.Header().Set("x-amzn-query-error", jsonQueryErrorHeader(typeURI, status))
 	w.Header().Set("Content-Type", contentTypeAmzJSON1+"; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(json1Err{Type: typeURI, Message: message, RequestId: requestID})
+}
+
+func jsonQueryErrorHeader(typeURI string, status int) string {
+	name := typeURI
+	if i := strings.LastIndex(typeURI, "#"); i >= 0 {
+		name = typeURI[i+1:]
+	}
+	code := name
+	switch name {
+	case "QueueDoesNotExist":
+		code = "AWS.SimpleQueueService.NonExistentQueue"
+	case "QueueDeletedRecently":
+		code = "AWS.SimpleQueueService.QueueDeletedRecently"
+	}
+	fault := "Sender"
+	if status >= 500 {
+		fault = "Receiver"
+	}
+	if code == "" {
+		code = "InternalError"
+	}
+	return code + ";" + fault
 }
