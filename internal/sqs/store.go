@@ -6,10 +6,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/christian/twister/internal/s3buckets"
 )
@@ -37,7 +40,43 @@ var (
 )
 
 type queueFile struct {
-	Messages []storedMsg `json:"messages"`
+	Messages     []storedMsg       `json:"messages"`
+	Attributes   map[string]string `json:"attributes,omitempty"`
+	Tags         map[string]string `json:"tags,omitempty"`
+	CreatedUnix  int64             `json:"createdUnix,omitempty"`
+	ModifiedUnix int64             `json:"modifiedUnix,omitempty"`
+}
+
+// DefaultQueueAttributes are the AWS SQS defaults Twister reports for a new standard queue.
+func DefaultQueueAttributes() map[string]string {
+	return map[string]string{
+		"VisibilityTimeout":             "30",
+		"MaximumMessageSize":            "262144",
+		"MessageRetentionPeriod":        "345600",
+		"DelaySeconds":                  "0",
+		"ReceiveMessageWaitTimeSeconds": "0",
+		"SqsManagedSseEnabled":          "true",
+		"KmsDataKeyReusePeriodSeconds":  "300",
+		"FifoQueue":                     "false",
+		"ContentBasedDeduplication":     "false",
+	}
+}
+
+var mutableQueueAttributes = map[string]bool{
+	"VisibilityTimeout":             true,
+	"MaximumMessageSize":            true,
+	"MessageRetentionPeriod":        true,
+	"DelaySeconds":                  true,
+	"ReceiveMessageWaitTimeSeconds": true,
+	"Policy":                        true,
+	"RedrivePolicy":                 true,
+	"RedriveAllowPolicy":            true,
+	"KmsMasterKeyId":                true,
+	"KmsDataKeyReusePeriodSeconds":  true,
+	"SqsManagedSseEnabled":          true,
+	"ContentBasedDeduplication":     true,
+	"DeduplicationScope":            true,
+	"FifoThroughputLimit":           true,
 }
 
 type storedMsg struct {
@@ -65,6 +104,12 @@ func (m *Manager) queuePath(region, queueName string) (string, error) {
 
 // CreateQueue creates an empty queue file (idempotent if already exists).
 func (m *Manager) CreateQueue(region, queueName string) error {
+	return m.CreateQueueWith(region, queueName, nil, nil)
+}
+
+// CreateQueueWith creates a queue and stores optional attributes and tags.
+// If the queue already exists, CreateQueueWith leaves the existing file unchanged.
+func (m *Manager) CreateQueueWith(region, queueName string, attrs, tags map[string]string) error {
 	p, err := m.queuePath(region, queueName)
 	if err != nil {
 		return err
@@ -79,15 +124,23 @@ func (m *Manager) CreateQueue(region, queueName string) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	return atomicWrite(p, `{"messages":[]}`)
+	now := time.Now().Unix()
+	qf := &queueFile{
+		Messages:     nil,
+		Attributes:   mergeQueueAttributes(attrs),
+		Tags:         copyStringMap(tags),
+		CreatedUnix:  now,
+		ModifiedUnix: now,
+	}
+	return m.writeFileLocked(p, qf)
 }
 
 // Message is one message returned to ReceiveMessage.
 type Message struct {
-	MessageID      string
-	Body           string
-	ReceiptHandle  string
-	MD5OfBody      string
+	MessageID     string
+	Body          string
+	ReceiptHandle string
+	MD5OfBody     string
 }
 
 // SendMessage appends a message; returns the generated message id.
@@ -186,7 +239,186 @@ func (m *Manager) PurgeQueue(region, queueName string) error {
 		}
 		return err
 	}
-	return atomicWrite(p, `{"messages":[]}`)
+	qf, err := m.readFileLocked(p)
+	if err != nil {
+		return err
+	}
+	qf.Messages = nil
+	qf.ModifiedUnix = time.Now().Unix()
+	return m.writeFileLocked(p, qf)
+}
+
+// DeleteQueue removes the queue file. Missing queues succeed (AWS DeleteQueue is idempotent).
+func (m *Manager) DeleteQueue(region, queueName string) error {
+	p, err := m.queuePath(region, queueName)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// QueueSnapshot is the persisted queue plus derived counts used by GetQueueAttributes.
+type QueueSnapshot struct {
+	Name         string
+	Attributes   map[string]string
+	Tags         map[string]string
+	MessageCount int
+}
+
+// GetQueue returns attributes, tags, and message count for an existing queue.
+func (m *Manager) GetQueue(region, queueName string) (*QueueSnapshot, error) {
+	p, err := m.queuePath(region, queueName)
+	if err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	qf, err := m.readFileLocked(p)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, ErrQueueNotFound
+		}
+		return nil, err
+	}
+	return snapshotFromFile(queueName, qf), nil
+}
+
+// SetQueueAttributes updates mutable queue attributes.
+func (m *Manager) SetQueueAttributes(region, queueName string, attrs map[string]string) error {
+	p, err := m.queuePath(region, queueName)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	qf, err := m.readFileLocked(p)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return ErrQueueNotFound
+		}
+		return err
+	}
+	if qf.Attributes == nil {
+		qf.Attributes = DefaultQueueAttributes()
+	}
+	for k, v := range attrs {
+		if !mutableQueueAttributes[k] {
+			return errInvalidAttribute(k)
+		}
+		qf.Attributes[k] = v
+	}
+	qf.ModifiedUnix = time.Now().Unix()
+	return m.writeFileLocked(p, qf)
+}
+
+// TagQueue merges tags onto the queue.
+func (m *Manager) TagQueue(region, queueName string, tags map[string]string) error {
+	p, err := m.queuePath(region, queueName)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	qf, err := m.readFileLocked(p)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return ErrQueueNotFound
+		}
+		return err
+	}
+	if qf.Tags == nil {
+		qf.Tags = make(map[string]string)
+	}
+	for k, v := range tags {
+		if strings.TrimSpace(k) == "" {
+			continue
+		}
+		qf.Tags[k] = v
+	}
+	qf.ModifiedUnix = time.Now().Unix()
+	return m.writeFileLocked(p, qf)
+}
+
+// UntagQueue removes tag keys from the queue.
+func (m *Manager) UntagQueue(region, queueName string, keys []string) error {
+	p, err := m.queuePath(region, queueName)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	qf, err := m.readFileLocked(p)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return ErrQueueNotFound
+		}
+		return err
+	}
+	for _, k := range keys {
+		delete(qf.Tags, k)
+	}
+	qf.ModifiedUnix = time.Now().Unix()
+	return m.writeFileLocked(p, qf)
+}
+
+func snapshotFromFile(name string, qf *queueFile) *QueueSnapshot {
+	attrs := mergeQueueAttributes(qf.Attributes)
+	created := qf.CreatedUnix
+	modified := qf.ModifiedUnix
+	if created == 0 {
+		created = time.Now().Unix()
+	}
+	if modified == 0 {
+		modified = created
+	}
+	attrs["ApproximateNumberOfMessages"] = strconv.Itoa(len(qf.Messages))
+	attrs["ApproximateNumberOfMessagesNotVisible"] = "0"
+	attrs["ApproximateNumberOfMessagesDelayed"] = "0"
+	attrs["CreatedTimestamp"] = strconv.FormatInt(created, 10)
+	attrs["LastModifiedTimestamp"] = strconv.FormatInt(modified, 10)
+	return &QueueSnapshot{
+		Name:         name,
+		Attributes:   attrs,
+		Tags:         copyStringMap(qf.Tags),
+		MessageCount: len(qf.Messages),
+	}
+}
+
+func mergeQueueAttributes(in map[string]string) map[string]string {
+	out := DefaultQueueAttributes()
+	for k, v := range in {
+		if k == "" {
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
+func copyStringMap(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return map[string]string{}
+	}
+	return maps.Clone(in)
+}
+
+type invalidAttributeError struct{ name string }
+
+func (e invalidAttributeError) Error() string { return "invalid attribute " + e.name }
+
+func errInvalidAttribute(name string) error { return invalidAttributeError{name: name} }
+
+// ErrInvalidAttribute is returned when SetQueueAttributes names a read-only or unknown attribute.
+var ErrInvalidAttribute = errors.New("sqs: invalid attribute")
+
+func IsInvalidAttribute(err error) bool {
+	var ia invalidAttributeError
+	return errors.As(err, &ia) || errors.Is(err, ErrInvalidAttribute)
 }
 
 // DeleteMessage succeeds if the queue exists (message may already be consumed by a non-peek ReceiveMessage).

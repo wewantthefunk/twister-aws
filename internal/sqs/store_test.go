@@ -88,3 +88,47 @@ func TestManager_peekVisibilityTimeout0(t *testing.T) {
 		t.Fatalf("queue should be empty after pop, got %#v", c)
 	}
 }
+
+func TestManager_attributesTagsDelete(t *testing.T) {
+	dir := t.TempDir()
+	m := NewManager(dir)
+	region, name := "us-east-1", "tf-queue"
+	if err := m.CreateQueueWith(region, name, map[string]string{"VisibilityTimeout": "45"}, map[string]string{"env": "test"}); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := m.GetQueue(region, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Attributes["VisibilityTimeout"] != "45" {
+		t.Fatalf("visibility %q", snap.Attributes["VisibilityTimeout"])
+	}
+	if snap.Tags["env"] != "test" {
+		t.Fatalf("tags %#v", snap.Tags)
+	}
+	if err := m.SetQueueAttributes(region, name, map[string]string{"DelaySeconds": "5"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.TagQueue(region, name, map[string]string{"team": "core"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.UntagQueue(region, name, []string{"env"}); err != nil {
+		t.Fatal(err)
+	}
+	snap, err = m.GetQueue(region, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Attributes["DelaySeconds"] != "5" || snap.Attributes["VisibilityTimeout"] != "45" {
+		t.Fatalf("attrs %#v", snap.Attributes)
+	}
+	if _, ok := snap.Tags["env"]; ok || snap.Tags["team"] != "core" {
+		t.Fatalf("tags %#v", snap.Tags)
+	}
+	if err := m.DeleteQueue(region, name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.GetQueue(region, name); err != ErrQueueNotFound {
+		t.Fatalf("expected missing queue, got %v", err)
+	}
+}

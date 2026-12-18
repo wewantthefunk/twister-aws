@@ -13,6 +13,7 @@ import (
 	"github.com/christian/twister/internal/ec2"
 	"github.com/christian/twister/internal/iam"
 	"github.com/christian/twister/internal/sqs"
+	"github.com/christian/twister/internal/sts"
 )
 
 // Service is one AWS “service” namespace (e.g. secretsmanager, ssm) handling operations named in X-Amz-Target: service.Operation.
@@ -34,6 +35,8 @@ type Router struct {
 	SQS *sqs.Service
 	// EC2 is the EC2 Query API (form POST) when the credential scope service is "ec2". If nil, requests are rejected.
 	EC2 *ec2.Service
+	// STS is the STS Query API (form POST) when the credential scope service is "sts". If nil, requests are rejected.
+	STS      *sts.Service
 	services map[string]Service
 }
 
@@ -146,6 +149,15 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if signingService == "sts" {
+		if rt.STS == nil {
+			http.Error(w, "sts service not configured", http.StatusServiceUnavailable)
+			return
+		}
+		rt.STS.Handle(w, r, body, rid)
+		return
+	}
+
 	if !RequireJSONContentType(w, r.Header.Get("Content-Type")) {
 		return
 	}
@@ -182,7 +194,7 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if canonSign != "secretsmanager" && canonSign != "ssm" && canonSign != "lambda" {
 		WriteJSON(w, http.StatusBadRequest, ErrorResponse{
 			Type:    "InvalidRequestException",
-			Message: fmt.Sprintf("unexpected signing service in credential scope: %q (expected secretsmanager, ssm, lambda, or use sqs/iam/ec2 for query APIs)", signingService),
+			Message: fmt.Sprintf("unexpected signing service in credential scope: %q (expected secretsmanager, ssm, lambda, or use sqs/iam/ec2/sts for query APIs)", signingService),
 		})
 		return
 	}

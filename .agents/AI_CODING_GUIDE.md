@@ -8,7 +8,7 @@ This document tells humans and **AI coding assistants** how to work on **Twister
 
 **Twister** is a small **Go** HTTP service that emulates a subset of **real AWS service wire protocols** (SigV4, JSON 1.1, IAM Query form/XML) so clients can point the **AWS CLI or SDK** at Twister with `--endpoint-url` and exercise flows locally (or in controlled environments).
 
-- **In scope today:** **Secrets Manager** and **SSM** (`X-Amz-Target`, JSON 1.1), **S3** path-style REST (scope `s3`: buckets + objects under `s3DataPath/{region}/…`), **SQS** (scope `sqs`), **Lambda**-compatible control/invoke (scope `lambda`, `X-Amz-Target` `Lambda_20150331.*`, Docker; see **`docs/LAMBDA.md`**), **EC2** Query API subset (scope `ec2`, form + XML, Docker-backed `RunInstances`; **`internal/ec2`**, AMI catalog JSON), **IAM** `CreateAccessKey` (form, XML), shared **SigV4**, file-backed data (`dataPath` / env).
+- **In scope today:** **Secrets Manager** and **SSM** (`X-Amz-Target`, JSON 1.1), **S3** path-style REST (scope `s3`: buckets + objects under `s3DataPath/{region}/…`), **SQS** (scope `sqs`), **STS** `GetCallerIdentity` (scope `sts`, Query form/XML), **Lambda**-compatible control/invoke (scope `lambda`, `X-Amz-Target` `Lambda_20150331.*`, Docker; see **`docs/LAMBDA.md`**), **EC2** Query API subset (scope `ec2`, form + XML, Docker-backed `RunInstances`; **`internal/ec2`**, AMI catalog JSON), **IAM** `CreateAccessKey` (form, XML), shared **SigV4**, file-backed data (`dataPath` / env).
 - **Not a goal:** full parity with every AWS API, production-grade multi-tenant hardening, or reimplementing the entire AWS surface area unless explicitly asked.
 
 When adding a feature, prefer matching **AWS’s documented** request/response shape where practical so the **official AWS CLI** keeps working with `--endpoint-url`.
@@ -22,8 +22,8 @@ When adding a feature, prefer matching **AWS’s documented** request/response s
 | **Entry** | `cmd/twister` — `main` wires `config`, `credentials`, `secretstore`, `paramstore`, `s3buckets`, `awsserver` (`PrimaryHandler` + `Router`), mux (`/` + `/health` + `/refresh`), `net/http.Server`. |
 | **Libraries** | `internal/*` — not importable as an external module API; all product logic lives here. |
 | **Configuration** | `server.json` + env (see `README.md`). `config.ResolveWithDataPath` for basenames + `dataPath`. |
-| **Auth** | `credentials.Provider` + CSV allowlist; `sigv4.Verify` uses the **signing service** in the credential scope (`secretsmanager`, `ssm`, `s3`, `sqs`, `lambda`, `iam`, `ec2`, …). For JSON 1.1, the scope must **match** the `X-Amz-Target` service prefix (after canonicalization). |
-| **HTTP routing** | `internal/awsserver.Router` — read body, verify SigV4, then by scope: **IAM** / **EC2** / **SQS** form handlers vs **JSON 1.1** `X-Amz-Target` to `awsserver.Service` implementations. |
+| **Auth** | `credentials.Provider` + CSV allowlist; `sigv4.Verify` uses the **signing service** in the credential scope (`secretsmanager`, `ssm`, `s3`, `sqs`, `lambda`, `iam`, `ec2`, `sts`, …). For JSON 1.1, the scope must **match** the `X-Amz-Target` service prefix (after canonicalization). |
+| **HTTP routing** | `internal/awsserver.Router` — read body, verify SigV4, then by scope: **IAM** / **EC2** / **SQS** / **STS** form handlers vs **JSON 1.1** `X-Amz-Target` to `awsserver.Service` implementations. |
 | **Service modules** | One package per “AWS product” surface (e.g. `internal/secretsmanager`, `internal/ssm`, `internal/iam`, `internal/ec2`); implement `awsserver.Service` for JSON 1.1 products; IAM/EC2/SQS Query stay separate from JSON 1.1. |
 | **Persistence** | Atomic rewrite patterns (temp file + rename) for CSV/JSON; locks where maps are shared (see `credentials.Provider`, `secretstore`, `paramstore`). |
 | **Secret files** | **Load order (same for `/refresh`):** `secrets.csv` (primary), then optional **`secrets.json`** (overrides (region, name)), then **seed defaults** for missing demo names. `secrets.json` can be absent. |
@@ -35,7 +35,7 @@ When adding a feature, prefer matching **AWS’s documented** request/response s
 
 **Adding a new JSON 1.1 service:** implement `awsserver.Service` (`ServiceName`, `Handle`), register in `NewRouter` from `main`, allow the service name in `sigv4` if a new scope is needed, add tests, update `README.md`.
 
-**Adding a new IAM / EC2 / SQS Query action:** extend the relevant package (`internal/iam`, `internal/ec2`, `internal/sqs`), align XML/errors with AWS docs where reasonable, add tests, update `README.md`.
+**Adding a new IAM / EC2 / SQS / STS Query action:** extend the relevant package (`internal/iam`, `internal/ec2`, `internal/sqs`, `internal/sts`), align XML/errors with AWS docs where reasonable, add tests, update `README.md`.
 
 ---
 

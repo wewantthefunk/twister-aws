@@ -23,6 +23,7 @@ import (
 	"github.com/christian/twister/internal/secretstore"
 	"github.com/christian/twister/internal/sqs"
 	"github.com/christian/twister/internal/ssm"
+	"github.com/christian/twister/internal/sts"
 )
 
 // sqsSink implements s3buckets.S3EventSink for S3 → SQS notifications.
@@ -160,6 +161,7 @@ func main() {
 	}
 	router.SQS = sqsSvc
 	router.EC2 = ec2Svc
+	router.STS = sts.New()
 
 	log.Printf("Twister listening on %s (dataPath=%q, s3Root=%q, sqsRoot=%q, lambdaRoot=%q, ec2Root=%q, %d secrets, %d parameters, %d access keys; secrets CSV %s, parameters CSV %s, creds %s)", cfg.ListenAddress, dataPath, s3Root, sqsRoot, lambdaRoot, ec2Root, data.Count(), pstore.Count(), provider.AccessKeyCount(), secretsCSVPath, parametersCSVPath, credPath)
 
