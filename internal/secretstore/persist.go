@@ -38,11 +38,29 @@ func (s *Store) UpsertPersist(csvPath string, rec *SecretRecord) error {
 	return writeSecretsCSVUnlocked(csvPath, s)
 }
 
-func writeSecretsCSVUnlocked(path string, s *Store) error {
-	if len(s.byKey) == 0 {
-		return nil
+// DeletePersist removes a secret in the request region and rewrites the CSV.
+func (s *Store) DeletePersist(csvPath, secretID, requestRegion string) (bool, error) {
+	if s == nil {
+		return false, fmt.Errorf("nil store")
 	}
+	if strings.TrimSpace(csvPath) == "" {
+		return false, fmt.Errorf("secrets csv path is empty")
+	}
+	name := ParseNameFromSecretID(secretID)
+	if name == "" {
+		return false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := regionStorageKey(requestRegion, name)
+	if _, ok := s.byKey[k]; !ok {
+		return false, nil
+	}
+	delete(s.byKey, k)
+	return true, writeSecretsCSVUnlocked(csvPath, s)
+}
 
+func writeSecretsCSVUnlocked(path string, s *Store) error {
 	keys := make([]string, 0, len(s.byKey))
 	for k := range s.byKey {
 		keys = append(keys, k)
@@ -50,6 +68,9 @@ func writeSecretsCSVUnlocked(path string, s *Store) error {
 	sort.Strings(keys)
 
 	dir := filepath.Dir(path)
+	if dir == "" {
+		dir = "."
+	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return err
 	}
@@ -61,11 +82,15 @@ func writeSecretsCSVUnlocked(path string, s *Store) error {
 	defer func() { _ = os.Remove(tmpPath) }()
 
 	w := csv.NewWriter(tmp)
-	_ = w.Write([]string{"name", "region", "secretString", "createdDate", "versionId"})
+	_ = w.Write([]string{"name", "region", "secretString", "createdDate", "versionId", "description", "kmsKeyId", "tags", "resourcePolicy", "lastChangedDate"})
 	for _, k := range keys {
 		r := s.byKey[k]
 		if r == nil {
 			continue
+		}
+		changed := r.LastChangedDate
+		if changed.IsZero() {
+			changed = r.CreatedDate
 		}
 		row := []string{
 			r.Name,
@@ -73,6 +98,11 @@ func writeSecretsCSVUnlocked(path string, s *Store) error {
 			r.SecretString,
 			r.CreatedDate.UTC().Format(time.RFC3339Nano),
 			r.VersionID,
+			r.Description,
+			r.KmsKeyID,
+			formatTagsCSV(r.Tags),
+			r.ResourcePolicy,
+			changed.UTC().Format(time.RFC3339Nano),
 		}
 		if err := w.Write(row); err != nil {
 			_ = tmp.Close()

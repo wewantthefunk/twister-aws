@@ -22,7 +22,7 @@ Run commands from the **repository root** so relative paths resolve.
 | `internal/credentials/` | CSV allowlist + **`Provider`** (`VerifyRequest` / SigV4, `AddAccessKeyAndPersist`) |
 | `internal/sigv4/` | SigV4 crypto (used by `credentials`) |
 | `internal/secretstore/` | In-memory **secret values**; loads **`secrets.csv`** (and optional `secrets.json`) at startup |
-| `internal/secretsmanager/` | **AWS Secrets Manager** API operations |
+| `internal/secretsmanager/` | **AWS Secrets Manager** API (`GetSecretValue`, `CreateSecret`, `DescribeSecret`, `PutSecretValue`, `UpdateSecret`, `DeleteSecret`, tags and resource policy) |
 | `internal/paramstore/` | In-memory **SSM parameters**; loads **`parameters.csv`** (and optional `parameters.json`) at startup |
 | `internal/ssm/` | **AWS SSM** Parameter Store–style API (`GetParameter`, `PutParameter`, `DeleteParameter`, `DescribeParameters`, parameter tags) |
 | `test/test-aws-cli.sh` | Smoke test (waits for Twister; AWS CLI **Secrets Manager** + **SSM**) |
@@ -254,7 +254,7 @@ name,region,secretString,createdDate,versionId
 my-app-db,us-west-2,"super-secret",2020-01-02T03:04:05Z,
 ```
 
-**Columns:** `name`, `secretString` (or `secret_string`); optional `region` (empty → `us-east-1`); optional `createdDate` / `created_date` (RFC3339 or Unix); optional `versionId` / `version_id` (default derived if empty). **GetSecretValue** only returns a secret when the request’s SigV4 signing **region** matches the row’s `region` (same name in two regions is two independent secrets). Without a header, columns are: name, secretString, optional createdDate, optional versionId, optional region.
+**Columns:** `name`, `secretString` (or `secret_string`); optional `region` (empty → `us-east-1`); optional `createdDate` / `created_date` (RFC3339 or Unix); optional `versionId` / `version_id` (default derived if empty). After a Twister write, the CSV also includes optional `description`, `kmsKeyId`, `tags` (JSON object), `resourcePolicy`, and `lastChangedDate`. **GetSecretValue** only returns a secret when the request’s SigV4 signing **region** matches the row’s `region` (same name in two regions is two independent secrets). Without a header, columns are: name, secretString, optional createdDate, optional versionId, optional region.
 
 `secrets.json` format (array of objects), optional overlay:
 
@@ -308,7 +308,9 @@ Successful responses use `Content-Type: application/x-amz-json-1.1` and include 
 
 ### Create or update a secret (CLI)
 
-`create-secret` is supported with **`--secret-string`**. The same `Name` (upsert) updates the in-memory store and rewrites the **`secrets.csv`** file on disk. If the name is new, a row is added. **SecretBinary** is not supported by Twister yet.
+`create-secret` is supported with optional **`--secret-string`**. Creating a name that already exists in that region returns **`ResourceExistsException`**. Use **`put-secret-value`** or **`update-secret`** to change a value. **SecretBinary** is not supported by Twister yet.
+
+**DescribeSecret**, **DeleteSecret**, **TagResource**, **UntagResource**, **GetResourcePolicy**, **PutResourcePolicy**, and **DeleteResourcePolicy** are implemented so Terraform `aws_secretsmanager_secret` and `aws_secretsmanager_secret_version` can refresh, tag, and destroy secrets. Twister deletes secrets immediately, including when the client sends a recovery window.
 
 ```bash
 export AWS_ACCESS_KEY_ID=test
@@ -317,6 +319,12 @@ export AWS_SECRET_ACCESS_KEY=test
 aws secretsmanager create-secret \
   --name my-new-secret \
   --secret-string 'plain-or-json-string' \
+  --endpoint-url http://localhost:8080 \
+  --region us-east-1
+
+aws secretsmanager put-secret-value \
+  --secret-id my-new-secret \
+  --secret-string 'updated-value' \
   --endpoint-url http://localhost:8080 \
   --region us-east-1
 ```
@@ -377,9 +385,10 @@ provider "aws" {
   skip_metadata_api_check = true
 
   endpoints {
-    sts = "http://127.0.0.1:8080"
-    ssm = "http://127.0.0.1:8080"
-    sqs = "http://127.0.0.1:8080"
+    sts             = "http://127.0.0.1:8080"
+    ssm             = "http://127.0.0.1:8080"
+    sqs             = "http://127.0.0.1:8080"
+    secretsmanager  = "http://127.0.0.1:8080"
   }
 }
 
@@ -392,9 +401,19 @@ resource "aws_ssm_parameter" "demo" {
 resource "aws_sqs_queue" "demo" {
   name = "tf-demo-queue"
 }
+
+resource "aws_secretsmanager_secret" "demo" {
+  name                    = "tf-demo-secret"
+  recovery_window_in_days = 0
+}
+
+resource "aws_secretsmanager_secret_version" "demo" {
+  secret_id     = aws_secretsmanager_secret.demo.id
+  secret_string = "s3cr3t"
+}
 ```
 
-`aws_ssm_parameter` and `aws_sqs_queue` create, refresh, update, and destroy against Twister. The AWS provider still waits through its SQS create/delete confirmation polls, so queue apply and destroy take longer than the SSM parameter even though Twister is immediately consistent.
+`aws_ssm_parameter`, `aws_sqs_queue`, `aws_secretsmanager_secret`, and `aws_secretsmanager_secret_version` create, refresh, update, and destroy against Twister. The AWS provider still waits through its SQS create/delete confirmation polls, so queue apply and destroy take longer than the SSM parameter even though Twister is immediately consistent.
 
 ### S3 (buckets on disk)
 
@@ -457,7 +476,7 @@ Same as **`go test ./...`**.
 
 ## Notes
 
-- **Secrets Manager:** **`secretsmanager.GetSecretValue`** and **`secretsmanager.CreateSecret`** (with `SecretString`; upsert by name) are implemented. Other `X-Amz-Target` values for that service return error-shaped JSON. Unregistered **service** names in `X-Amz-Target` are rejected.
+- **Secrets Manager:** **`secretsmanager.GetSecretValue`**, **`CreateSecret`**, **`DescribeSecret`**, **`PutSecretValue`**, **`UpdateSecret`**, **`DeleteSecret`**, tag APIs, and resource-policy APIs are implemented. Other `X-Amz-Target` values for that service return error-shaped JSON. Unregistered **service** names in `X-Amz-Target` are rejected.
 - **Parameter Store (SSM):** **`ssm.GetParameter`**, **`ssm.PutParameter`**, **`ssm.DeleteParameter`**, **`ssm.DescribeParameters`**, and parameter tag APIs are implemented for `String` / `StringList` / `SecureString` (with the `WithDecryption` rule above). Other SSM operations are not implemented yet.
 - **S3:** path-style **`PUT/GET/HEAD/DELETE`**: **CreateBucket** / **DeleteBucket** on `/{bucket}`; **PutObject** / **GetObject** / **DeleteObject** on `/{bucket}/{key}` (arbitrary `key` depth under **`s3DataPath`/`{region}`/`{bucket}`**). `GET`/`DELETE` a bucket name alone (list / empty delete semantics) is not fully modeled.
 - **SQS:** per-region queue JSON files; clients use credential scope **`sqs`**. S3 can enqueue **S3 event** payloads to a queue; see the repo’s SQS implementation for supported operations. Optional **SQS → Lambda** mapping: **`docs/LAMBDA.md`**. Terraform **`aws_sqs_queue`** uses **`CreateQueue`**, **`GetQueueAttributes`**, **`SetQueueAttributes`**, tags, and **`DeleteQueue`**. JSON error responses include the `x-amzn-query-error` header so the AWS SDK reports Query-compatible codes such as `AWS.SimpleQueueService.NonExistentQueue`.

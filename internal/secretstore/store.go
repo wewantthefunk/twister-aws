@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"strings"
@@ -16,26 +17,36 @@ import (
 const DefaultRegion = "us-east-1"
 
 type fileEntry struct {
-	Name         string          `json:"name"`
-	Region       string          `json:"region,omitempty"`
-	SecretString string          `json:"secretString"`
-	CreatedDate  json.RawMessage `json:"createdDate,omitempty"`
-	VersionID    string          `json:"versionId,omitempty"`
+	Name            string            `json:"name"`
+	Region          string            `json:"region,omitempty"`
+	SecretString    string            `json:"secretString"`
+	CreatedDate     json.RawMessage   `json:"createdDate,omitempty"`
+	VersionID       string            `json:"versionId,omitempty"`
+	Description     string            `json:"description,omitempty"`
+	KmsKeyID        string            `json:"kmsKeyId,omitempty"`
+	Tags            map[string]string `json:"tags,omitempty"`
+	ResourcePolicy  string            `json:"resourcePolicy,omitempty"`
+	LastChangedDate json.RawMessage   `json:"lastChangedDate,omitempty"`
 }
 
 // SecretRecord is one logical secret returned by GetSecretValue.
 type SecretRecord struct {
-	Region       string
-	Name         string
-	SecretString string
-	CreatedDate  time.Time
-	VersionID    string
+	Region          string
+	Name            string
+	SecretString    string
+	CreatedDate     time.Time
+	VersionID       string
+	Description     string
+	KmsKeyID        string
+	Tags            map[string]string
+	ResourcePolicy  string
+	LastChangedDate time.Time
 }
 
 // Store holds mock secrets keyed by (region, name); same name in two regions is two records.
 type Store struct {
-	mu     sync.Mutex
-	byKey  map[string]*SecretRecord
+	mu    sync.Mutex
+	byKey map[string]*SecretRecord
 }
 
 // NewStore returns an empty store.
@@ -63,10 +74,23 @@ func (s *Store) putLocked(rec *SecretRecord) {
 	}
 	cp := *rec
 	cp.Region = NormalizeRegion(cp.Region)
+	cp.Tags = maps.Clone(cp.Tags)
+	if cp.LastChangedDate.IsZero() {
+		cp.LastChangedDate = cp.CreatedDate
+	}
 	if s.byKey == nil {
 		s.byKey = make(map[string]*SecretRecord)
 	}
 	s.byKey[regionStorageKey(cp.Region, cp.Name)] = &cp
+}
+
+func cloneRecord(r *SecretRecord) *SecretRecord {
+	if r == nil {
+		return nil
+	}
+	cp := *r
+	cp.Tags = maps.Clone(r.Tags)
+	return &cp
 }
 
 // Put inserts or replaces a secret by name.
@@ -116,15 +140,26 @@ func LoadSecretsJSON(path string, store *Store) error {
 			created = time.Now().UTC()
 		}
 		vid := e.VersionID
-		if vid == "" {
+		if vid == "" && e.SecretString != "" {
 			vid = DefaultVersionID(e.Name)
 		}
+		changed := created
+		if len(e.LastChangedDate) > 0 {
+			if t, err := parseCreatedDate(e.LastChangedDate); err == nil {
+				changed = t
+			}
+		}
 		store.putLocked(&SecretRecord{
-			Region:       NormalizeRegion(e.Region),
-			Name:         e.Name,
-			SecretString: e.SecretString,
-			CreatedDate:  created,
-			VersionID:    vid,
+			Region:          NormalizeRegion(e.Region),
+			Name:            e.Name,
+			SecretString:    e.SecretString,
+			CreatedDate:     created,
+			VersionID:       vid,
+			Description:     e.Description,
+			KmsKeyID:        e.KmsKeyID,
+			Tags:            e.Tags,
+			ResourcePolicy:  e.ResourcePolicy,
+			LastChangedDate: changed,
 		})
 	}
 	return nil
@@ -175,7 +210,7 @@ func (s *Store) LookupInRegion(secretID, requestRegion string) *SecretRecord {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.byKey[regionStorageKey(requestRegion, name)]
+	return cloneRecord(s.byKey[regionStorageKey(requestRegion, name)])
 }
 
 // Count returns the number of secrets in the store.
