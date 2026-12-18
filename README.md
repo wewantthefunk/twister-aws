@@ -12,7 +12,7 @@ Run commands from the **repository root** so relative paths resolve.
 | `.agents/AI_CODING_GUIDE.md` | **Contributor & AI assistant guide** — project purpose, patterns, tests, when to update this README |
 | `docs/LAMBDA.md` | **Lambda** feature: Docker requirement, `lambdaDataPath` / **`TWISTER_LAMBDA_DATA_PATH`**, `aws lambda` CLI, SQS → Lambda (dequeue trigger) |
 | `cmd/twister/` | `main` — compose config, credentials, `awsserver` routes, and listen |
-| `internal/awsserver/` | **SigV4**; `PrimaryHandler` routes **S3** `GET`/`HEAD`/`PUT`/`DELETE` on `/bucket/...`, then `POST /` to JSON **1.1**, **IAM/EC2/SQS** form APIs, or **Lambda** |
+| `internal/awsserver/` | **SigV4**; `PrimaryHandler` routes **S3** `GET`/`HEAD`/`PUT`/`DELETE` on `/bucket/...` and S3 Control tagging on `/v20180820/...`, then `POST /` to JSON **1.1**, **IAM/EC2/SQS** form APIs, or **Lambda** |
 | `internal/s3buckets/` | **S3** bucket operations as directories under **`s3DataPath`** (default **`buckets`**) |
 | `internal/sqs/` | **SQS** queue files under **`sqsDataPath`** (default **`sqs`**) and optional post-dequeue hook to **`internal/lambda`** |
 | `internal/lambda/` | **Lambda** JSON 1.1 API subset (`lambda` / **`Lambda_20150331`**) — registry on disk, **Docker** `run` per invoke |
@@ -43,7 +43,7 @@ Run commands from the **repository root** so relative paths resolve.
 - **`iam`** (used by the AWS CLI for `aws iam …`) — **form-encoded** body (`Action=…`), **not** `X-Amz-Target`. Today **`CreateAccessKey`** is supported; the new key pair is appended and **`credentials.csv`** is rewritten.
 - **`secretsmanager`** — **`application/x-amz-json-1.1`**, **`X-Amz-Target`** (e.g. `secretsmanager.GetSecretValue` → `GetSecretValue`) → `internal/secretsmanager`.
 - **`ssm`** — same JSON 1.1 + **`X-Amz-Target`**. The AWS CLI sends targets like **`AmazonSSM.GetParameter`** while the SigV4 scope uses **`ssm`**; Twister treats those as the same product. Handling lives in `internal/ssm`.
-- **`s3`** — **REST** (not `X-Amz-Target`): e.g. **`PUT /bucket-name`** to create, **`DELETE /bucket-name`** to remove an empty bucket, with SigV4 scope **`s3`**, matching **`aws s3 mb` / `aws s3 rb`**.
+- **`s3`** — **REST** (not `X-Amz-Target`): e.g. **`PUT /bucket-name`** to create, **`HEAD /bucket-name`**, **`GET /bucket-name?location`**, bucket tagging, and **`DELETE /bucket-name`** to remove an empty bucket, with SigV4 scope **`s3`**, matching **`aws s3 mb` / `aws s3 rb`**. Terraform `aws_s3_bucket` also uses S3 Control tagging under **`/v20180820/tags/{arn}`** (scope **`s3`** or **`s3-control`**).
 - **`sqs`** — SQS is **not** the same `POST` + `X-Amz-Target` path as JSON 1.1 secrets/ssm: the router branches on credential scope **`sqs`** to **`internal/sqs`** (form or JSON 1.0, depending on the client). Supported operations include **`CreateQueue`**, **`GetQueueUrl`**, **`ListQueues`**, **`GetQueueAttributes`**, **`SetQueueAttributes`**, **`DeleteQueue`**, **`ListQueueTags`**, **`TagQueue`**, **`UntagQueue`**, plus send/receive/delete/purge.
 - **`sts`** — **STS** is the same **form-encoded** Query path as IAM (`Action=GetCallerIdentity`, Version **`2011-06-15`**). Twister returns account **`000000000000`** and ARN **`arn:aws:iam::000000000000:user/default`**.
 - **`lambda`** — **JSON 1.1** + `X-Amz-Target` prefix **`Lambda_20150331`** (SigV4 scope must be **`lambda`**), implemented in **`internal/lambda`**. See **`docs/LAMBDA.md`**.
@@ -383,12 +383,15 @@ provider "aws" {
   access_key              = "AKIA..."
   secret_key              = "..."
   skip_metadata_api_check = true
+  s3_use_path_style       = true
 
   endpoints {
-    sts             = "http://127.0.0.1:8080"
-    ssm             = "http://127.0.0.1:8080"
-    sqs             = "http://127.0.0.1:8080"
-    secretsmanager  = "http://127.0.0.1:8080"
+    sts             = "http://localhost:8080"
+    ssm             = "http://localhost:8080"
+    sqs             = "http://localhost:8080"
+    secretsmanager  = "http://localhost:8080"
+    s3              = "http://localhost:8080"
+    s3control       = "http://localhost:8080"
   }
 }
 
@@ -411,9 +414,19 @@ resource "aws_secretsmanager_secret_version" "demo" {
   secret_id     = aws_secretsmanager_secret.demo.id
   secret_string = "s3cr3t"
 }
+
+resource "aws_s3_bucket" "demo" {
+  bucket = "tf-demo-buck"
+
+  tags = {
+    owner = "tf"
+  }
+}
 ```
 
-`aws_ssm_parameter`, `aws_sqs_queue`, `aws_secretsmanager_secret`, and `aws_secretsmanager_secret_version` create, refresh, update, and destroy against Twister. The AWS provider still waits through its SQS create/delete confirmation polls, so queue apply and destroy take longer than the SSM parameter even though Twister is immediately consistent.
+Set **`s3_use_path_style = true`** so the provider talks to Twister with path-style URLs (`/bucket` rather than `bucket.localhost`). Point both **`s3`** and **`s3control`** at Twister: `aws_s3_bucket` reads and updates tags through S3 Control `ListTagsForResource` / `TagResource` / `UntagResource`, then falls back to `GetBucketTagging` / `PutBucketTagging` / `DeleteBucketTagging`. Use a hostname endpoint such as **`http://localhost:8080`**, not an IP address: the S3 Control client prefixes the account ID onto the host (`000000000000.localhost`), and Twister must accept that connection.
+
+`aws_ssm_parameter`, `aws_sqs_queue`, `aws_secretsmanager_secret`, `aws_secretsmanager_secret_version`, and `aws_s3_bucket` create, refresh, update, and destroy against Twister. The AWS provider still waits through its SQS create/delete confirmation polls, so queue apply and destroy take longer than the SSM parameter even though Twister is immediately consistent.
 
 ### S3 (buckets on disk)
 
@@ -478,7 +491,7 @@ Same as **`go test ./...`**.
 
 - **Secrets Manager:** **`secretsmanager.GetSecretValue`**, **`CreateSecret`**, **`DescribeSecret`**, **`PutSecretValue`**, **`UpdateSecret`**, **`DeleteSecret`**, tag APIs, and resource-policy APIs are implemented. Other `X-Amz-Target` values for that service return error-shaped JSON. Unregistered **service** names in `X-Amz-Target` are rejected.
 - **Parameter Store (SSM):** **`ssm.GetParameter`**, **`ssm.PutParameter`**, **`ssm.DeleteParameter`**, **`ssm.DescribeParameters`**, and parameter tag APIs are implemented for `String` / `StringList` / `SecureString` (with the `WithDecryption` rule above). Other SSM operations are not implemented yet.
-- **S3:** path-style **`PUT/GET/HEAD/DELETE`**: **CreateBucket** / **DeleteBucket** on `/{bucket}`; **PutObject** / **GetObject** / **DeleteObject** on `/{bucket}/{key}` (arbitrary `key` depth under **`s3DataPath`/`{region}`/`{bucket}`**). `GET`/`DELETE` a bucket name alone (list / empty delete semantics) is not fully modeled.
+- **S3:** path-style **`PUT/GET/HEAD/DELETE`**: **CreateBucket** / **HeadBucket** / **GetBucketLocation** / **GetBucketAcl** / bucket tagging / **DeleteBucket** on `/{bucket}`; **PutObject** / **GetObject** / **DeleteObject** on `/{bucket}/{key}` (arbitrary `key` depth under **`s3DataPath`/`{region}`/`{bucket}`**). Terraform **`aws_s3_bucket`** uses those calls plus S3 Control tagging. Optional bucket configs Terraform reads (policy, CORS, website, lifecycle, …) return AWS “not configured” errors. `GET` a bucket name alone (list objects v1) is not fully modeled.
 - **SQS:** per-region queue JSON files; clients use credential scope **`sqs`**. S3 can enqueue **S3 event** payloads to a queue; see the repo’s SQS implementation for supported operations. Optional **SQS → Lambda** mapping: **`docs/LAMBDA.md`**. Terraform **`aws_sqs_queue`** uses **`CreateQueue`**, **`GetQueueAttributes`**, **`SetQueueAttributes`**, tags, and **`DeleteQueue`**. JSON error responses include the `x-amzn-query-error` header so the AWS SDK reports Query-compatible codes such as `AWS.SimpleQueueService.NonExistentQueue`.
 - **STS:** **`GetCallerIdentity`** on the Query API (form body). The credential scope must be **`sts`**.
 - **Lambda:** subset of the **`Lambda_20150331`** control/invoke API; **Docker** required on the host. See **`docs/LAMBDA.md`** and **`internal/lambda`**.

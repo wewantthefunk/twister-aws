@@ -33,10 +33,10 @@ type s3Bucket struct {
 }
 
 type s3Object struct {
-	Key          string `json:"key"`
-	Size         int64  `json:"size"`
-	ETag         string `json:"eTag"`
-	Sequencer    string `json:"sequencer,omitempty"`
+	Key       string `json:"key"`
+	Size      int64  `json:"size"`
+	ETag      string `json:"eTag"`
+	Sequencer string `json:"sequencer,omitempty"`
 }
 
 // BuildObjectCreatedEventJSON returns the JSON body SQS receives for a single Put.
