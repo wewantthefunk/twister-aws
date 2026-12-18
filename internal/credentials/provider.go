@@ -98,13 +98,23 @@ func (p *Provider) Allowlist() map[string]string {
 
 // VerifyRequest validates AWS SigV4 for the request using the allowlist. It must be called for every protected API call.
 // signingService is the service name in the request’s credential scope (e.g. secretsmanager, iam).
+// ImplicitEC2InstanceKeys are always merged in so EC2 emulator containers can call other Twister
+// APIs with static credentials without listing them in credentials.csv (implicit pair wins for that access key id).
 func (p *Provider) VerifyRequest(r *http.Request, body []byte, now time.Time) (region, signingService string, err error) {
 	if p == nil {
 		return "", "", errors.New("nil credentials provider")
 	}
 	p.mu.RLock()
-	defer p.mu.RUnlock()
-	return sigv4.Verify(r, body, p.accessToSecret, now)
+	merged := make(map[string]string, len(p.accessToSecret)+2)
+	for k, v := range p.accessToSecret {
+		merged[k] = v
+	}
+	p.mu.RUnlock()
+	ak, sk := ImplicitEC2InstanceKeys()
+	if ak != "" && sk != "" {
+		merged[ak] = sk
+	}
+	return sigv4.Verify(r, body, merged, now)
 }
 
 // AddAccessKeyAndPersist appends a new key pair, updates the in-memory allowlist, and rewrites the credentials CSV

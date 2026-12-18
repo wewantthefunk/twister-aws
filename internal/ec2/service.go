@@ -8,6 +8,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -16,27 +17,55 @@ import (
 	"os"
 )
 
+// ServiceConfig configures EC2 emulation.
+type ServiceConfig struct {
+	DataRoot        string
+	CatalogPath     string
+	PublicHost      string
+	DockerAddHost   string // e.g. host.docker.internal:host-gateway; empty or "none" omits --add-host (see dockerAddHostEntries)
+	// ContainerTwisterEndpoint is base URL for Twister reachable from inside docker run (AWS_ENDPOINT_URL). "none" = omit.
+	ContainerTwisterEndpoint string
+	ContainerExtraEnv      map[string]string // merged with AMI env, -e for instance containers
+}
+
 // Service implements the EC2 Query API (form-encoded POST, XML responses).
 type Service struct {
 	store       *Store
 	catalogPath string
 	publicHost  string
+
+	dockerAddHost            string
+	containerTwisterEndpoint string
+	containerExtraEnv        map[string]string
 }
 
-// NewService creates an EC2 handler with on-disk state under dataRoot and AMI catalog at catalogPath (full path).
-func NewService(dataRoot, catalogPath, publicHost string) (*Service, error) {
-	if err := os.MkdirAll(filepath.Clean(dataRoot), 0o750); err != nil {
+// NewService creates EC2 emulation under cfg.DataRoot. ContainerExtraEnv may be nil.
+func NewService(cfg ServiceConfig) (*Service, error) {
+	if err := os.MkdirAll(filepath.Clean(cfg.DataRoot), 0o750); err != nil {
 		return nil, err
 	}
-	st, err := NewStore(filepath.Join(filepath.Clean(dataRoot), "state.json"))
+	st, err := NewStore(filepath.Join(filepath.Clean(cfg.DataRoot), "state.json"))
 	if err != nil {
 		return nil, err
 	}
-	ph := strings.TrimSpace(publicHost)
+	ph := strings.TrimSpace(cfg.PublicHost)
 	if ph == "" {
 		ph = "127.0.0.1"
 	}
-	return &Service{store: st, catalogPath: filepath.Clean(catalogPath), publicHost: ph}, nil
+	env := cfg.ContainerExtraEnv
+	if env == nil {
+		env = map[string]string{}
+	} else {
+		env = maps.Clone(env)
+	}
+	return &Service{
+		store:                    st,
+		catalogPath:              filepath.Clean(cfg.CatalogPath),
+		publicHost:               ph,
+		dockerAddHost:            cfg.DockerAddHost,
+		containerTwisterEndpoint: cfg.ContainerTwisterEndpoint,
+		containerExtraEnv:        env,
+	}, nil
 }
 
 func newResourceID(prefix string) string {

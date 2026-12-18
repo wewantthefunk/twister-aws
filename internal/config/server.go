@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,6 +37,14 @@ type Server struct {
 	EC2DataPath string `json:"ec2DataPath"`
 	// EC2AmiCatalog is the JSON file basename (under dataPath) mapping AMI IDs to Docker images.
 	EC2AmiCatalog string `json:"ec2AmiCatalog"`
+	// EC2DockerAddHost is a single docker --add-host value (e.g. host.docker.internal:host-gateway on Linux).
+	// Use "none" to omit. Empty uses default host.docker.internal:host-gateway at runtime (see main).
+	EC2DockerAddHost string `json:"ec2DockerAddHost"`
+	// EC2ContainerTwisterEndpoint is base URL (http://host:port) for AWS clients inside EC2 containers to reach Twister.
+	// "none" disables AWS_ENDPOINT_URL injection. Empty lets main default to http://host.docker.internal:<listenPort>.
+	EC2ContainerTwisterEndpoint string `json:"ec2ContainerTwisterEndpoint"`
+	// EC2ContainerExtraEnv is merged with AMI env and passed as docker -e to instance containers.
+	EC2ContainerExtraEnv map[string]string `json:"ec2ContainerExtraEnv"`
 	// S3MaxPutBodyBytes limits accepted S3 PUT object size in bytes.
 	// Zero or negative uses the server default.
 	S3MaxPutBodyBytes int64 `json:"s3MaxPutBodyBytes"`
@@ -143,4 +152,24 @@ func ResolveWithDataPath(dataPath, configuredFile string) string {
 		return filepath.Clean(strings.TrimSpace(dataPath))
 	}
 	return filepath.Join(filepath.Clean(strings.TrimSpace(dataPath)), filepath.Base(configuredFile))
+}
+
+// ListenPort returns the TCP port from a listen address like ":8080" or "0.0.0.0:8080" for building URLs.
+func ListenPort(listenAddress string) string {
+	listenAddress = strings.TrimSpace(listenAddress)
+	if listenAddress == "" {
+		return "8080"
+	}
+	if strings.HasPrefix(listenAddress, ":") {
+		p := strings.TrimPrefix(listenAddress, ":")
+		if p == "" {
+			return "8080"
+		}
+		return p
+	}
+	_, port, err := net.SplitHostPort(listenAddress)
+	if err != nil || port == "" {
+		return "8080"
+	}
+	return port
 }

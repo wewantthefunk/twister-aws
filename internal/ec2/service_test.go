@@ -19,6 +19,17 @@ func stubDockerAll(t *testing.T) func() {
 	return func() { dockerExec = orig }
 }
 
+func testServiceConfig(dir, catalog, public string) ServiceConfig {
+	return ServiceConfig{
+		DataRoot:                 dir,
+		CatalogPath:              catalog,
+		PublicHost:               public,
+		DockerAddHost:            "none",
+		ContainerTwisterEndpoint: "none",
+		ContainerExtraEnv:        nil,
+	}
+}
+
 func newTestCatalog(t *testing.T, root string) string {
 	t.Helper()
 	p := filepath.Join(root, "ec2-ami-catalog.json")
@@ -39,7 +50,7 @@ func post(svc *Service, region, form string) *httptest.ResponseRecorder {
 
 func TestCreateKeyPair(t *testing.T) {
 	dir := t.TempDir()
-	svc, err := NewService(dir, newTestCatalog(t, dir), "127.0.0.1")
+	svc, err := NewService(testServiceConfig(dir, newTestCatalog(t, dir), "127.0.0.1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +79,7 @@ func TestCreateKeyPair(t *testing.T) {
 func TestSecurityGroupIngressAndRunInstances_stubDocker(t *testing.T) {
 	defer stubDockerAll(t)()
 	dir := t.TempDir()
-	svc, err := NewService(dir, newTestCatalog(t, dir), "10.0.0.5")
+	svc, err := NewService(testServiceConfig(dir, newTestCatalog(t, dir), "10.0.0.5"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +177,7 @@ func TestSecurityGroupIngressAndRunInstances_stubDocker(t *testing.T) {
 func TestStopStartInstances_stubDocker(t *testing.T) {
 	defer stubDockerAll(t)()
 	dir := t.TempDir()
-	svc, err := NewService(dir, newTestCatalog(t, dir), "10.0.0.5")
+	svc, err := NewService(testServiceConfig(dir, newTestCatalog(t, dir), "10.0.0.5"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,5 +250,54 @@ func TestStopStartInstances_stubDocker(t *testing.T) {
 	rr = post(svc, region, "Action=StartInstances&Version=2016-11-15&InstanceId.1="+instID)
 	if rr.Code != 400 {
 		t.Fatalf("start when running want 400, got %d %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestDockerEnvPairs(t *testing.T) {
+	t.Setenv("TWISTER_EC2_IMPLICIT_ACCESS_KEY_ID", "")
+	t.Setenv("TWISTER_EC2_IMPLICIT_SECRET_ACCESS_KEY", "")
+	s := &Service{
+		containerTwisterEndpoint: "http://host.docker.internal:9999",
+		containerExtraEnv:        map[string]string{"EXTRA": "1", "AWS_ENDPOINT_URL": "https://keep-me"},
+	}
+	got := s.dockerEnvPairs(map[string]string{"AMI_ONLY": "x", "EXTRA": "2"})
+	if got[len(got)-1] == "" {
+		t.Fatalf("empty entry")
+	}
+	m := map[string]string{}
+	for _, pair := range got {
+		i := strings.IndexByte(pair, '=')
+		if i < 0 {
+			t.Fatalf("bad pair %q", pair)
+		}
+		m[pair[:i]] = pair[i+1:]
+	}
+	if m["AWS_ENDPOINT_URL"] != "https://keep-me" {
+		t.Fatalf("AWS_ENDPOINT_URL: got %q", m["AWS_ENDPOINT_URL"])
+	}
+	if m["TWISTER_ENDPOINT_URL"] != "http://host.docker.internal:9999" {
+		t.Fatalf("TWISTER_ENDPOINT_URL: got %q", m["TWISTER_ENDPOINT_URL"])
+	}
+	if m["EXTRA"] != "2" {
+		t.Fatalf("EXTRA: got %q", m["EXTRA"])
+	}
+	if m["AWS_ACCESS_KEY_ID"] != "TWISTER_ID" || m["AWS_SECRET_ACCESS_KEY"] != "TWISTER_SECRET" {
+		t.Fatalf("implicit AWS creds: %+v", m)
+	}
+
+	s2 := &Service{containerTwisterEndpoint: "none", containerExtraEnv: map[string]string{}}
+	got2 := s2.dockerEnvPairs(nil)
+	for _, pair := range got2 {
+		if strings.HasPrefix(pair, "AWS_ENDPOINT_URL=") || strings.HasPrefix(pair, "TWISTER_ENDPOINT_URL=") {
+			t.Fatalf("should not inject endpoint: %v", got2)
+		}
+	}
+	m2 := map[string]string{}
+	for _, pair := range got2 {
+		i := strings.IndexByte(pair, '=')
+		m2[pair[:i]] = pair[i+1:]
+	}
+	if m2["AWS_ACCESS_KEY_ID"] != "TWISTER_ID" || m2["AWS_SECRET_ACCESS_KEY"] != "TWISTER_SECRET" {
+		t.Fatalf("s2 implicit creds: %+v", m2)
 	}
 }

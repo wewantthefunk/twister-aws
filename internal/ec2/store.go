@@ -70,6 +70,7 @@ type instanceRec struct {
 	PrivateIPAddress string            `json:"privateIpAddress"`
 	PublicIPAddress  string            `json:"publicIpAddress"`
 	DockerImage      string            `json:"dockerImage"`
+	DockerEntrypoint string            `json:"dockerEntrypoint,omitempty"`
 	DockerCommand    []string          `json:"dockerCommand,omitempty"`
 	ContainerName    string            `json:"containerName"`
 	User             string            `json:"user"`

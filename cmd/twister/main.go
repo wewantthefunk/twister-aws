@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -82,7 +83,34 @@ func main() {
 	}
 	ec2Catalog := getenvFirst([]string{"TWISTER_EC2_AMI_CATALOG"}, config.ResolveWithDataPath(dataPath, cfg.EC2AmiCatalog))
 	ec2Public := strings.TrimSpace(os.Getenv("TWISTER_EC2_PUBLIC_HOST"))
-	ec2Svc, err := ec2.NewService(ec2Root, ec2Catalog, ec2Public)
+
+	ec2AddHost := strings.TrimSpace(getenvFirst([]string{"TWISTER_EC2_DOCKER_ADD_HOST"}, cfg.EC2DockerAddHost))
+	if strings.EqualFold(ec2AddHost, "none") {
+		ec2AddHost = "none"
+	} else if ec2AddHost == "" {
+		ec2AddHost = "host.docker.internal:host-gateway"
+	}
+
+	ec2ContainerEP := strings.TrimSpace(getenvFirst([]string{"TWISTER_EC2_CONTAINER_ENDPOINT_URL"}, cfg.EC2ContainerTwisterEndpoint))
+	if strings.EqualFold(ec2ContainerEP, "none") {
+		ec2ContainerEP = "none"
+	} else if ec2ContainerEP == "" {
+		ec2ContainerEP = "http://host.docker.internal:" + config.ListenPort(cfg.ListenAddress)
+	}
+
+	var ec2ExtraEnv map[string]string
+	if cfg.EC2ContainerExtraEnv != nil {
+		ec2ExtraEnv = maps.Clone(cfg.EC2ContainerExtraEnv)
+	}
+
+	ec2Svc, err := ec2.NewService(ec2.ServiceConfig{
+		DataRoot:                 ec2Root,
+		CatalogPath:              ec2Catalog,
+		PublicHost:               ec2Public,
+		DockerAddHost:            ec2AddHost,
+		ContainerTwisterEndpoint: ec2ContainerEP,
+		ContainerExtraEnv:        ec2ExtraEnv,
+	})
 	if err != nil {
 		log.Fatalf("ec2 service: %v", err)
 	}

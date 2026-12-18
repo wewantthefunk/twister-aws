@@ -76,6 +76,10 @@ On startup, Twister reads **`server.json`** (see below). If that file is missing
 - **`TWISTER_EC2_DATA_PATH`** — absolute path to the **EC2** data directory (overrides `dataPath` + `ec2DataPath`; default basename **`ec2`**). Holds **`state.json`**.
 - **`TWISTER_EC2_AMI_CATALOG`** — absolute path to the **AMI catalog** JSON (overrides `dataPath` + **`ec2AmiCatalog`**; default basename **`ec2-ami-catalog.json`**). Maps `ImageId` strings to Docker images for **`run-instances`**.
 - **`TWISTER_EC2_PUBLIC_HOST`** — hostname or IP Twister reports as **`publicIpAddress`** on instances (for **`describe-instances`** / CLI `--query`). Default **`127.0.0.1`** when unset.
+- **`TWISTER_EC2_DOCKER_ADD_HOST`** — value passed to **`docker run --add-host`** for **instance** containers (default **`host.docker.internal:host-gateway`** when unset; use **`none`** to omit). Lets guests resolve the host where Twister listens.
+- **`TWISTER_EC2_CONTAINER_ENDPOINT_URL`** — base URL injected as **`AWS_ENDPOINT_URL`** and **`TWISTER_ENDPOINT_URL`** inside instance containers so the AWS CLI/SDK can reach Twister (**`none`** disables injection). When unset, defaults to **`http://host.docker.internal:<listenPort>`** using Twister’s configured **`listenAddress`** port.
+- **`TWISTER_EC2_IMPLICIT_ACCESS_KEY_ID`** — access key Twister **always** accepts for SigV4 (default **`TWISTER_ID`**) and injects as **`AWS_ACCESS_KEY_ID`** on EC2 instance containers when not overridden in AMI / server env. Lets “instance IAM” calls reach Secrets Manager, S3, etc. without listing this key in **`credentials.csv`**; the implicit mapping **overrides** the same access key id if present in the CSV.
+- **`TWISTER_EC2_IMPLICIT_SECRET_ACCESS_KEY`** — secret for the implicit access key (default **`TWISTER_SECRET`**), injected as **`AWS_SECRET_ACCESS_KEY`** under the same rules.
 - **`TWISTER_PID_FILE`** (or `SECRETS_LOCAL_PID_FILE`) — full path for the PID file (overrides `dataPath` + `pidFile` if set)
 
 **`dataPath`:** when non-empty, Twister places **`secrets.csv`**, **`parameters.csv`**, **`credentials.csv`**, **`secrets.json`**, **`parameters.json`**, and **`twister.log`** (basename only) under that directory, e.g. `dataPath: "/usr"` → `/usr/secrets.csv`, `/usr/credentials.csv`, etc. The `secretsCSV`, `parametersCSV`, `credentialsFile`, and other file keys still supply the **file name**; any directory in those strings is ignored when `dataPath` is set. When `dataPath` is empty, paths are relative to the current working directory (as before). Per-file env variables above, when set, are absolute paths and **do not** combine with `dataPath`. The **S3 bucket parent directory** is resolved the same way as other basenames: **`s3DataPath`** (default `buckets`) under `dataPath`, so with `dataPath: "/app"` you get `/app/buckets` for bucket folders. **SQS**, **Lambda**, and **EC2** on-disk data use the same pattern: **`sqsDataPath`** (default **`sqs`**), **`lambdaDataPath`** (default **`lambda`**), **`ec2DataPath`** (default **`ec2`**) as directory names under `dataPath` unless overridden by **`TWISTER_SQS_DATA_PATH`** / **`TWISTER_LAMBDA_DATA_PATH`** / **`TWISTER_EC2_DATA_PATH`**. The **AMI catalog** file defaults to **`ec2AmiCatalog`** (**`ec2-ami-catalog.json`**) under `dataPath`, overridable with **`TWISTER_EC2_AMI_CATALOG`**. **`s3MaxPutBodyBytes`** controls max accepted S3 object size for `PUT`; when omitted or non-positive, Twister uses **16777216 (16 MiB)**, and values above **2000000000** are rejected at startup.
@@ -182,11 +186,18 @@ Twister implements a **small** subset of the **EC2 Query API** (form body, XML r
     "ami-0localtest": {
       "dockerImage": "busybox:latest",
       "command": ["sleep", "3600"],
-      "defaultUser": "root"
+      "defaultUser": "root",
+      "env": {
+        "AWS_DEFAULT_REGION": "us-east-1"
+      }
     }
   }
 }
 ```
+
+Optional per-AMI **`env`** is merged with **`ec2ContainerExtraEnv`** from `server.json` and passed as **`docker -e`**. Twister also injects **`AWS_ENDPOINT_URL`** / **`TWISTER_ENDPOINT_URL`** (unless disabled) so processes inside the instance container can call **S3**, **Secrets Manager**, etc. on the same Twister host via **`host.docker.internal`** (Linux) and the listen port.
+
+**Images with `ENTRYPOINT`:** many tools images (notably **`amazon/aws-cli`**, whose entrypoint is **`aws`**) ignore your **`command`** unless you override the entrypoint. Set **`entrypoint`** in the catalog (e.g. **`"/bin/sh"`**) and use **`command`** like **`["-c", "sleep infinity"]`** so the instance container stays running. If you change **`dockerImage`** / **`entrypoint`** / **`command`**, **`terminate-instances`** (or **`docker rm`** the old **`twister-ec2-…`** container) and **`run-instances`** again — **`start-instances`** on an **existing** container definition cannot rewrite Docker’s entrypoint.
 
 Unknown **`ImageId`** returns **`InvalidAMIID.NotFound`**.
 
@@ -195,6 +206,10 @@ Unknown **`ImageId`** returns **`InvalidAMIID.NotFound`**.
 **Security group → ports:** for **`RunInstances`**, **TCP** rules where **`FromPort`** = **`ToPort`** > 0 become **`docker run -p <port>:<port>`** (host publishes all interfaces). Other protocols and **`-1`** are ignored for publishing.
 
 **Addressing:** instances get a fixed private IP placeholder in XML; **`publicIpAddress`** is **`TWISTER_EC2_PUBLIC_HOST`** or **`127.0.0.1`**.
+
+**Reaching Twister from an instance container:** by default, **`RunInstances`** / recreated containers get **`--add-host host.docker.internal:host-gateway`**, **`AWS_ENDPOINT_URL`** / **`TWISTER_ENDPOINT_URL`**, and **`AWS_ACCESS_KEY_ID`** / **`AWS_SECRET_ACCESS_KEY`** (defaults **`TWISTER_ID`** / **`TWISTER_SECRET`**, overridable with **`TWISTER_EC2_IMPLICIT_*`** env vars) so the AWS CLI/SDK can authenticate like a workload inside AWS. Override with **`TWISTER_EC2_DOCKER_ADD_HOST`** / **`TWISTER_EC2_CONTAINER_ENDPOINT_URL`** or **`ec2DockerAddHost`** / **`ec2ContainerTwisterEndpoint`** in `server.json`; set either URL or add-host to **`none`** to skip that injection. Per-AMI **`env`** and **`ec2ContainerExtraEnv`** can supply explicit **`AWS_*`** values (they win when non-empty). Extra **`docker -e`** pairs come from **`ec2ContainerExtraEnv`** in `server.json` and per-AMI **`env`** in the catalog (AMI values override keys duplicated in **`ec2ContainerExtraEnv`**).
+
+**Deleting instances:** there is no separate delete API — use **`aws ec2 terminate-instances`** (stops/removes the Docker container; the instance remains in **`state.json`** as **`terminated`**).
 
 **Not modeled:** ENIs, IGW, EBS, user-data, IMDS, full EC2 error catalog, multi-instance launch, real SSH into guests.
 
@@ -214,6 +229,8 @@ aws ec2 run-instances --endpoint-url "$EP" --region "$REG" \
 
 aws ec2 describe-instances --endpoint-url "$EP" --region "$REG" \
   --query 'Reservations[].Instances[].PublicIpAddress' --output text
+
+aws ec2 terminate-instances --endpoint-url "$EP" --region "$REG" --instance-ids i-...
 ```
 
 ### Secret values (Secrets Manager data plane, durable)

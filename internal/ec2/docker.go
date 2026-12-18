@@ -13,10 +13,23 @@ var dockerExec = func(ctx context.Context, args ...string) ([]byte, error) {
 	return cmd.CombinedOutput()
 }
 
-func dockerRunDetached(ctx context.Context, containerName, image string, cmd []string, publish []string) error {
+func dockerRunDetached(ctx context.Context, containerName, image string, cmd []string, publish []string, addHosts []string, env []string, entrypoint string) error {
 	args := []string{"run", "-d", "--name", containerName}
+	for _, h := range addHosts {
+		h = strings.TrimSpace(h)
+		if h == "" {
+			continue
+		}
+		args = append(args, "--add-host", h)
+	}
 	for _, p := range publish {
 		args = append(args, "-p", p)
+	}
+	for _, e := range env {
+		args = append(args, "-e", e)
+	}
+	if ep := strings.TrimSpace(entrypoint); ep != "" {
+		args = append(args, "--entrypoint", ep)
 	}
 	args = append(args, image)
 	args = append(args, cmd...)

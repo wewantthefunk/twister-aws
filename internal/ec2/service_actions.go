@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"encoding/xml"
+	"github.com/christian/twister/internal/credentials"
 )
 
 var errDupKeyPair = errors.New("ec2: duplicate key pair")
@@ -384,6 +385,65 @@ func tcpDockerPortPublish(st diskState, region string, sgIDs []string) []string 
 	return out
 }
 
+func (s *Service) dockerAddHostEntries() []string {
+	if s == nil {
+		return nil
+	}
+	v := strings.TrimSpace(s.dockerAddHost)
+	if v == "" || strings.EqualFold(v, "none") {
+		return nil
+	}
+	return []string{v}
+}
+
+func (s *Service) dockerEnvPairs(amiEnv map[string]string) []string {
+	merged := mapsClone(s.containerExtraEnv)
+	for k, v := range amiEnv {
+		merged[k] = v
+	}
+	if s != nil {
+		ep := strings.TrimSpace(s.containerTwisterEndpoint)
+		if ep != "" && !strings.EqualFold(ep, "none") {
+			if merged["AWS_ENDPOINT_URL"] == "" {
+				merged["AWS_ENDPOINT_URL"] = ep
+			}
+			if merged["TWISTER_ENDPOINT_URL"] == "" {
+				merged["TWISTER_ENDPOINT_URL"] = ep
+			}
+		}
+	}
+	if ak, sk := credentials.ImplicitEC2InstanceKeys(); ak != "" && sk != "" {
+		if merged["AWS_ACCESS_KEY_ID"] == "" {
+			merged["AWS_ACCESS_KEY_ID"] = ak
+		}
+		if merged["AWS_SECRET_ACCESS_KEY"] == "" {
+			merged["AWS_SECRET_ACCESS_KEY"] = sk
+		}
+	}
+	keys := make([]string, 0, len(merged))
+	for k := range merged {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, k+"="+merged[k])
+	}
+	return out
+}
+
+func (s *Service) amiEnvFromCatalog(amiID string) map[string]string {
+	cat, err := ReadCatalog(s.catalogPath)
+	if err != nil {
+		return map[string]string{}
+	}
+	ent, err := cat.resolve(amiID)
+	if err != nil {
+		return map[string]string{}
+	}
+	return mapsClone(ent.Env)
+}
+
 func (s *Service) runInstances(w http.ResponseWriter, r *http.Request, q url.Values, region, rid string) {
 	imageID := strings.TrimSpace(q.Get("ImageId"))
 	subnetID := strings.TrimSpace(q.Get("SubnetId"))
@@ -448,7 +508,7 @@ func (s *Service) runInstances(w http.ResponseWriter, r *http.Request, q url.Val
 		writeAPIError(w, http.StatusInternalServerError, "InternalError", err.Error(), rid)
 		return
 	}
-	if err := dockerRunDetached(ctx, cname, ami.DockerImage, ami.Command, ports); err != nil {
+	if err := dockerRunDetached(ctx, cname, ami.DockerImage, ami.Command, ports, s.dockerAddHostEntries(), s.dockerEnvPairs(ami.Env), ami.Entrypoint); err != nil {
 		writeAPIError(w, http.StatusInternalServerError, "InternalError", err.Error(), rid)
 		return
 	}
@@ -463,6 +523,7 @@ func (s *Service) runInstances(w http.ResponseWriter, r *http.Request, q url.Val
 		PrivateIPAddress: privateIP,
 		PublicIPAddress:  publicIP,
 		DockerImage:      ami.DockerImage,
+		DockerEntrypoint: strings.TrimSpace(ami.Entrypoint),
 		DockerCommand:    slices.Clone(ami.Command),
 		ContainerName:    cname,
 		User:             ami.DefaultUser,
@@ -876,6 +937,21 @@ func (s *Service) resolveInstanceDockerCommand(inst *instanceRec) ([]string, err
 	return slices.Clone(ent.Command), nil
 }
 
+func (s *Service) resolveInstanceDockerEntrypoint(inst *instanceRec) (string, error) {
+	if strings.TrimSpace(inst.DockerEntrypoint) != "" {
+		return strings.TrimSpace(inst.DockerEntrypoint), nil
+	}
+	cat, err := ReadCatalog(s.catalogPath)
+	if err != nil {
+		return "", err
+	}
+	ent, err := cat.resolve(inst.AMI)
+	if err != nil {
+		return "", nil
+	}
+	return strings.TrimSpace(ent.Entrypoint), nil
+}
+
 func isDockerNoSuchContainerErr(err error) bool {
 	if err == nil {
 		return false
@@ -893,11 +969,16 @@ func (s *Service) ensureInstanceContainerRunning(ctx context.Context, inst *inst
 		if err != nil {
 			return err
 		}
+		ep, err := s.resolveInstanceDockerEntrypoint(inst)
+		if err != nil {
+			return err
+		}
 		if err := dockerPull(ctx, inst.DockerImage); err != nil {
 			return err
 		}
 		ports := tcpDockerPortPublish(st, inst.Region, inst.SecurityGroupIDs)
-		return dockerRunDetached(ctx, inst.ContainerName, inst.DockerImage, cmd, ports)
+		amiEnv := s.amiEnvFromCatalog(inst.AMI)
+		return dockerRunDetached(ctx, inst.ContainerName, inst.DockerImage, cmd, ports, s.dockerAddHostEntries(), s.dockerEnvPairs(amiEnv), ep)
 	}
 	return nil
 }
