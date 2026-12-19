@@ -16,6 +16,7 @@ import (
 type Provider struct {
 	mu             sync.RWMutex
 	accessToSecret map[string]string
+	disabled       map[string]struct{}
 	csvPath        string
 }
 
@@ -31,7 +32,7 @@ func NewProviderWithPath(allowlist map[string]string, csvPath string) *Provider 
 	if len(cp) == 0 {
 		cp = make(map[string]string)
 	}
-	return &Provider{accessToSecret: cp, csvPath: csvPath}
+	return &Provider{accessToSecret: cp, disabled: make(map[string]struct{}), csvPath: csvPath}
 }
 
 // FromFile loads a CSV file and returns a Provider (see LoadCSV for format).
@@ -107,6 +108,9 @@ func (p *Provider) VerifyRequest(r *http.Request, body []byte, now time.Time) (r
 	p.mu.RLock()
 	merged := make(map[string]string, len(p.accessToSecret)+2)
 	for k, v := range p.accessToSecret {
+		if _, off := p.disabled[k]; off {
+			continue
+		}
 		merged[k] = v
 	}
 	p.mu.RUnlock()
@@ -132,7 +136,62 @@ func (p *Provider) AddAccessKeyAndPersist(accessKeyID, secretAccessKey string) e
 		return errors.New("credentials provider has no CSV path")
 	}
 	p.accessToSecret[accessKeyID] = secretAccessKey
+	delete(p.disabled, accessKeyID)
 	return writeAllowlistCSV(p.csvPath, p.accessToSecret)
+}
+
+// DeleteAccessKeyAndPersist removes a key from the allowlist and rewrites credentials.csv.
+func (p *Provider) DeleteAccessKeyAndPersist(accessKeyID string) error {
+	if p == nil {
+		return errors.New("nil credentials provider")
+	}
+	accessKeyID = strings.TrimSpace(accessKeyID)
+	if accessKeyID == "" {
+		return errors.New("access key is required")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.csvPath == "" {
+		return errors.New("credentials provider has no CSV path")
+	}
+	delete(p.accessToSecret, accessKeyID)
+	delete(p.disabled, accessKeyID)
+	return writeAllowlistCSV(p.csvPath, p.accessToSecret)
+}
+
+// SetAccessKeyDisabled marks a key inactive for SigV4 verification without removing the secret.
+func (p *Provider) SetAccessKeyDisabled(accessKeyID string, disabled bool) {
+	if p == nil {
+		return
+	}
+	accessKeyID = strings.TrimSpace(accessKeyID)
+	if accessKeyID == "" {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.disabled == nil {
+		p.disabled = make(map[string]struct{})
+	}
+	if disabled {
+		p.disabled[accessKeyID] = struct{}{}
+		return
+	}
+	delete(p.disabled, accessKeyID)
+}
+
+// AccessKeyIDs returns the allowlisted access key ids.
+func (p *Provider) AccessKeyIDs() []string {
+	if p == nil {
+		return nil
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	out := make([]string, 0, len(p.accessToSecret))
+	for k := range p.accessToSecret {
+		out = append(out, k)
+	}
+	return out
 }
 
 // ReloadFromFile reloads the allowlist from the same CSV path used at startup (or FromFile).

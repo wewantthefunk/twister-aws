@@ -17,7 +17,7 @@ Run commands from the **repository root** so relative paths resolve.
 | `internal/sqs/` | **SQS** queue files under **`sqsDataPath`** (default **`sqs`**) and optional post-dequeue hook to **`internal/lambda`** |
 | `internal/lambda/` | **Lambda** JSON 1.1 API subset (`lambda` / **`Lambda_20150331`**) — registry on disk, **Docker** `run` per invoke |
 | `internal/ec2/` | **EC2** Query API subset (SigV4 scope **`ec2`**, form POST, XML) — VPC/subnet/SG/keypair state on disk; **`RunInstances`** uses **Docker** + **`ec2-ami-catalog.json`** |
-| `internal/iam/` | **IAM** Query API subset (`CreateAccessKey` → XML), persists to **`credentials.csv`** |
+| `internal/iam/` | **IAM** Query API subset (users, access keys, tags → XML); keys persist to **`credentials.csv`**, user metadata to **`iam.json`** |
 | `internal/sts/` | **STS** Query API subset (`GetCallerIdentity` → XML) for CLI / Terraform provider bootstrap |
 | `internal/credentials/` | CSV allowlist + **`Provider`** (`VerifyRequest` / SigV4, `AddAccessKeyAndPersist`) |
 | `internal/sigv4/` | SigV4 crypto (used by `credentials`) |
@@ -40,7 +40,7 @@ Run commands from the **repository root** so relative paths resolve.
 
 **Flow:** SigV4 is verified for every protected call. Path-style **`s3`** requests (`GET`/`HEAD`/`PUT`/`DELETE` under `/{bucket}/...`) go to **`internal/s3buckets`** (see `PrimaryHandler`). All other **JSON 1.1** traffic uses `POST /` and `awsserver.Router`. The **signing service** in the credential scope selects the product:
 
-- **`iam`** (used by the AWS CLI for `aws iam …`) — **form-encoded** body (`Action=…`), **not** `X-Amz-Target`. Today **`CreateAccessKey`** is supported; the new key pair is appended and **`credentials.csv`** is rewritten.
+- **`iam`** (used by the AWS CLI for `aws iam …`) — **form-encoded** body (`Action=…`), **not** `X-Amz-Target`. Users and access keys are supported (`CreateUser`, `GetUser`, `DeleteUser`, tags, `CreateAccessKey`, `ListAccessKeys`, `UpdateAccessKey`, `DeleteAccessKey`). New key pairs are appended to **`credentials.csv`**; user metadata lives in **`iam.json`** next to that file.
 - **`secretsmanager`** — **`application/x-amz-json-1.1`**, **`X-Amz-Target`** (e.g. `secretsmanager.GetSecretValue` → `GetSecretValue`) → `internal/secretsmanager`.
 - **`ssm`** — same JSON 1.1 + **`X-Amz-Target`**. The AWS CLI sends targets like **`AmazonSSM.GetParameter`** while the SigV4 scope uses **`ssm`**; Twister treats those as the same product. Handling lives in `internal/ssm`.
 - **`s3`** — **REST** (not `X-Amz-Target`): e.g. **`PUT /bucket-name`** to create, **`HEAD /bucket-name`**, **`GET /bucket-name?location`**, bucket tagging, and **`DELETE /bucket-name`** to remove an empty bucket, with SigV4 scope **`s3`**, matching **`aws s3 mb` / `aws s3 rb`**. Terraform `aws_s3_bucket` also uses S3 Control tagging under **`/v20180820/tags/{arn}`** (scope **`s3`** or **`s3-control`**).
@@ -392,6 +392,7 @@ provider "aws" {
     secretsmanager  = "http://localhost:8080"
     s3              = "http://localhost:8080"
     s3control       = "http://localhost:8080"
+    iam             = "http://localhost:8080"
   }
 }
 
@@ -422,11 +423,23 @@ resource "aws_s3_bucket" "demo" {
     owner = "tf"
   }
 }
+
+resource "aws_iam_user" "demo" {
+  name = "tf-user"
+
+  tags = {
+    owner = "tf"
+  }
+}
+
+resource "aws_iam_access_key" "demo" {
+  user = aws_iam_user.demo.name
+}
 ```
 
 Set **`s3_use_path_style = true`** so the provider talks to Twister with path-style URLs (`/bucket` rather than `bucket.localhost`). Point both **`s3`** and **`s3control`** at Twister: `aws_s3_bucket` reads and updates tags through S3 Control `ListTagsForResource` / `TagResource` / `UntagResource`, then falls back to `GetBucketTagging` / `PutBucketTagging` / `DeleteBucketTagging`. Use a hostname endpoint such as **`http://localhost:8080`**, not an IP address: the S3 Control client prefixes the account ID onto the host (`000000000000.localhost`), and Twister must accept that connection.
 
-`aws_ssm_parameter`, `aws_sqs_queue`, `aws_secretsmanager_secret`, `aws_secretsmanager_secret_version`, and `aws_s3_bucket` create, refresh, update, and destroy against Twister. The AWS provider still waits through its SQS create/delete confirmation polls, so queue apply and destroy take longer than the SSM parameter even though Twister is immediately consistent.
+`aws_ssm_parameter`, `aws_sqs_queue`, `aws_secretsmanager_secret`, `aws_secretsmanager_secret_version`, `aws_s3_bucket`, `aws_iam_user`, and `aws_iam_access_key` create, refresh, update, and destroy against Twister. The AWS provider still waits through its SQS create/delete confirmation polls, so queue apply and destroy take longer than the SSM parameter even though Twister is immediately consistent.
 
 ### S3 (buckets on disk)
 
@@ -495,7 +508,7 @@ Same as **`go test ./...`**.
 - **SQS:** per-region queue JSON files; clients use credential scope **`sqs`**. S3 can enqueue **S3 event** payloads to a queue; see the repo’s SQS implementation for supported operations. Optional **SQS → Lambda** mapping: **`docs/LAMBDA.md`**. Terraform **`aws_sqs_queue`** uses **`CreateQueue`**, **`GetQueueAttributes`**, **`SetQueueAttributes`**, tags, and **`DeleteQueue`**. JSON error responses include the `x-amzn-query-error` header so the AWS SDK reports Query-compatible codes such as `AWS.SimpleQueueService.NonExistentQueue`.
 - **STS:** **`GetCallerIdentity`** on the Query API (form body). The credential scope must be **`sts`**.
 - **Lambda:** subset of the **`Lambda_20150331`** control/invoke API; **Docker** required on the host. See **`docs/LAMBDA.md`** and **`internal/lambda`**.
-- **IAM:** **`CreateAccessKey`** on the Query API (form body). The credential scope must be **`iam`**, not `secretsmanager` or `ssm`.
+- **IAM:** Query API users and access keys (`CreateUser`, `GetUser`, `UpdateUser`, `DeleteUser`, `ListUserTags`, `TagUser`, `UntagUser`, `CreateAccessKey`, `ListAccessKeys`, `UpdateAccessKey`, `DeleteAccessKey`). Inactive keys stay in **`credentials.csv`** but are rejected by SigV4. The credential scope must be **`iam`**, not `secretsmanager` or `ssm`. Terraform **`aws_iam_user`** and **`aws_iam_access_key`** use these calls.
 - SigV4 checks use the per-service name in the credential scope (e.g. **`secretsmanager`**, **`ssm`**, **`iam`**, **`lambda`**, **`sts`**, plus **`s3`**, **`sqs`** for the respective wire paths), optional **±15 minute** clock skew on `X-Amz-Date`, and support for **`UNSIGNED-PAYLOAD`**, **empty** `X-Amz-Content-Sha256` (hashed body), or a **hex** content SHA256, matching common AWS CLI / SDK behavior. For **JSON 1.1** services, the scope’s service name must **match** the normalized `X-Amz-Target` prefix.
 
 ### Troubleshooting: `UnrecognizedClientException` / “security token … is invalid”

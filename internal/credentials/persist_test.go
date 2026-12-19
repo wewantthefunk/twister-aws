@@ -31,4 +31,10 @@ func TestAddAccessKeyAndPersist_rewritesSorted(t *testing.T) {
 	if prov.Allowlist()["AKIANEW"] != "secretnew" || prov.Allowlist()["test"] != "test" {
 		t.Fatalf("allowlist %#v", prov.Allowlist())
 	}
+	if err := prov.DeleteAccessKeyAndPersist("AKIANEW"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := prov.Allowlist()["AKIANEW"]; ok {
+		t.Fatal("key should be gone")
+	}
 }

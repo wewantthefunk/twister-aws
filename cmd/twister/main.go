@@ -155,7 +155,8 @@ func main() {
 	}
 	fmt.Fprintf(os.Stdout, "Twister pid %d (also written to %s)\n", pid, pidLogPath)
 
-	router, err := awsserver.NewRouter(provider, iam.New(provider), secretsmanager.New(data, secretsCSVPath), ssm.New(pstore, parametersCSVPath), lambdaSvc)
+	iamSvc := iam.New(provider)
+	router, err := awsserver.NewRouter(provider, iamSvc, secretsmanager.New(data, secretsCSVPath), ssm.New(pstore, parametersCSVPath), lambdaSvc)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -174,6 +175,7 @@ func main() {
 		ParametersCSVPath:  parametersCSVPath,
 		ParametersJSONPath: parametersPath,
 		EC2:                ec2Svc,
+		IAM:                iamSvc,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", awsserver.Health)
