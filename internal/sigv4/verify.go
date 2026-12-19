@@ -63,10 +63,7 @@ func Verify(r *http.Request, body []byte, allowedSecrets map[string]string, now 
 
 	hdrs := headerMap(r)
 	method := r.Method
-	path := r.URL.EscapedPath()
-	if path == "" {
-		path = "/"
-	}
+	path := canonicalPath(r.URL.EscapedPath(), signingService)
 	query := canonicalQueryV4(r.URL.Query())
 
 	cr := canonicalRequest(method, path, query, signedNames, hdrs, payloadHash)

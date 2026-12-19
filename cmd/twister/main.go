@@ -184,6 +184,7 @@ func main() {
 		Provider:          provider,
 		S3:                s3mgr,
 		API:               router,
+		Lambda:            lambdaSvc,
 		MaxS3PutBodyBytes: cfg.S3MaxPutBodyBytes,
 	})
 

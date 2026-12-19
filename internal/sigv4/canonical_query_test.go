@@ -36,3 +36,15 @@ func TestCanonicalQueryV4_empty(t *testing.T) {
 		t.Fatalf("expected empty, got %q", got)
 	}
 }
+
+func TestCanonicalPath_lambdaDoubleEncodesARN(t *testing.T) {
+	wire := "/2017-03-31/tags/arn%3Aaws%3Alambda%3Aus-east-1%3A000000000000%3Afunction%3Atf-demo-fn"
+	got := canonicalPath(wire, "lambda")
+	want := "/2017-03-31/tags/arn%253Aaws%253Alambda%253Aus-east-1%253A000000000000%253Afunction%253Atf-demo-fn"
+	if got != want {
+		t.Fatalf("canonicalPath = %q, want %q", got, want)
+	}
+	if got := canonicalPath(wire, "s3"); got != wire {
+		t.Fatalf("s3 path should stay on the wire form, got %q", got)
+	}
+}

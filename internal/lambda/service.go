@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/christian/twister/internal/awsserver"
 	"github.com/christian/twister/internal/s3buckets"
@@ -47,23 +48,56 @@ func (s *Service) Handle(w http.ResponseWriter, r *http.Request, op string, body
 	case "Invoke":
 		s.handleInvoke(w, body, region)
 	case "GetFunction":
-		s.handleGetFunction(w, body)
+		s.handleGetFunction(w, body, region)
+	case "GetFunctionConfiguration":
+		s.handleGetFunctionConfiguration(w, body, region)
 	case "DeleteFunction":
 		s.handleDeleteFunction(w, body)
 	case "ListFunctions":
 		s.handleListFunctions(w, r, region)
+	case "UpdateFunctionCode":
+		s.handleUpdateFunctionCode(w, body, region)
+	case "UpdateFunctionConfiguration":
+		s.handleUpdateFunctionConfiguration(w, body, region)
+	case "ListVersionsByFunction":
+		s.handleListVersions(w, body, region)
+	case "PublishVersion":
+		s.handlePublishVersion(w, body, region)
+	case "ListTags":
+		s.handleListTags(w, body)
+	case "TagResource":
+		s.handleTagResource(w, body)
+	case "UntagResource":
+		s.handleUntagResource(w, body)
+	case "GetFunctionConcurrency":
+		s.handleGetConcurrency(w, body)
+	case "PutFunctionConcurrency":
+		s.handlePutConcurrency(w, body)
+	case "DeleteFunctionConcurrency":
+		s.handleDeleteConcurrency(w, body)
 	case "CreateEventSourceMapping":
 		s.handleCreateEventSourceMapping(w, body, region)
+	case "GetEventSourceMapping":
+		s.handleGetEventSourceMapping(w, r, body, region)
+	case "UpdateEventSourceMapping":
+		s.handleUpdateEventSourceMapping(w, r, body, region)
 	case "DeleteEventSourceMapping":
-		s.handleDeleteEventSourceMapping(w, r, body)
+		s.handleDeleteEventSourceMapping(w, r, body, region)
 	case "ListEventSourceMappings":
-		s.handleListEventSourceMappings(w, body)
+		s.handleListEventSourceMappings(w, body, region)
 	default:
 		awsserver.WriteJSON(w, http.StatusBadRequest, awsserver.ErrorResponse{
 			Type:    "InvalidParameterValueException",
 			Message: "unknown operation: " + op,
 		})
 	}
+}
+
+func writeAPIErrorJSON(w http.ResponseWriter, err *apiError) {
+	if err == nil {
+		return
+	}
+	awsserver.WriteJSON(w, err.status, awsserver.ErrorResponse{Type: err.typ, Message: err.message})
 }
 
 // OnSQSMessages is registered as sqs.Manager.DequeueHook; runs after non-peek receives.
@@ -95,7 +129,7 @@ func (s *Service) InvokeWithPayload(ctx context.Context, functionName, region st
 		return nil, 0, fmt.Errorf("lambda: docker CLI not in PATH")
 	}
 	env := map[string]string{
-		"AWS_LAMBDA_FUNCTION_NAME":       cfg.FunctionName,
+		"AWS_LAMBDA_FUNCTION_NAME":        cfg.FunctionName,
 		"AWS_LAMBDA_FUNCTION_MEMORY_SIZE": fmt.Sprintf("%d", cfg.MemorySize),
 		"AWS_DEFAULT_REGION":              s3buckets.NormalizeRegion(region),
 		"AWS_REGION":                      s3buckets.NormalizeRegion(region),
@@ -110,10 +144,8 @@ func (s *Service) InvokeWithPayload(ctx context.Context, functionName, region st
 	mem := cfg.MemorySize
 	res := s.Invoker.Run(ctx, cfg.ImageURI, payload, env, mem, tmo)
 	if res.Err != nil && res.ExitCode == -1 {
-		// e.g. docker not running, OOM killer
 		return res.Stdout, 502, res.Err
 	}
-	// Unhandled function error if exit != 0
 	if res.ExitCode != 0 {
 		return res.Stdout, 200, &invokeErr{code: "Unhandled", exit: res.ExitCode, stderr: string(res.Stderr)}
 	}
@@ -133,82 +165,22 @@ func makeRequestID() string {
 	return hex.EncodeToString(b)
 }
 
-// --- CreateFunction ---
-
-type createFunctionReq struct {
-	FunctionName *string         `json:"FunctionName"`
-	Code         *codeLocation   `json:"Code"`
-	PackageType  *string         `json:"PackageType"`
-	Handler      *string         `json:"Handler"`
-	Role         *string         `json:"Role"`
-	Timeout      *int            `json:"Timeout"`
-	MemorySize   *int            `json:"MemorySize"`
-	Architectures []string        `json:"Architectures"`
-}
-
 type codeLocation struct {
 	ImageUri *string `json:"ImageUri"`
 }
 
-type createFunctionResp struct {
-	FunctionName         string   `json:"FunctionName"`
-	FunctionArn          string   `json:"FunctionArn"`
-	Role                 *string  `json:"Role,omitempty"`
-	CodeSize             *int64   `json:"CodeSize,omitempty"`
-	MemorySize           *int     `json:"MemorySize,omitempty"`
-	Timeout              *int     `json:"Timeout,omitempty"`
-	Handler              *string  `json:"Handler,omitempty"`
-	PackageType          string   `json:"PackageType"`
-	Architectures        []string `json:"Architectures,omitempty"`
-	State                string   `json:"State"`
-	LastUpdateStatus     string   `json:"LastUpdateStatus"`
-}
-
 func (s *Service) handleCreateFunction(w http.ResponseWriter, body []byte, region string) {
-	var in createFunctionReq
+	var in createFunctionInput
 	if err := json.Unmarshal(body, &in); err != nil {
 		awsserver.WriteJSON(w, http.StatusBadRequest, awsserver.ErrorResponse{Type: "InvalidParameterValueException", Message: err.Error()})
 		return
 	}
-	if in.FunctionName == nil || *in.FunctionName == "" {
-		awsserver.WriteJSON(w, http.StatusBadRequest, awsserver.ErrorResponse{Type: "InvalidParameterValueException", Message: "FunctionName is required"})
+	cfg, aerr := s.createFunction(in, region)
+	if aerr != nil {
+		writeAPIErrorJSON(w, aerr)
 		return
 	}
-	if in.Code == nil || in.Code.ImageUri == nil || strings.TrimSpace(*in.Code.ImageUri) == "" {
-		awsserver.WriteJSON(w, http.StatusBadRequest, awsserver.ErrorResponse{Type: "InvalidParameterValueException", Message: "Code.ImageUri is required (v1: container image only)"})
-		return
-	}
-	cfg := &FunctionConfig{
-		FunctionName:  *in.FunctionName,
-		Region:        s3buckets.NormalizeRegion(region),
-		ImageURI:      strings.TrimSpace(*in.Code.ImageUri),
-		Handler:       derefString(in.Handler),
-		Timeout:       derefInt(in.Timeout, 30),
-		MemorySize:    derefInt(in.MemorySize, 128),
-		PackageType:   "Image",
-		Role:          derefString(in.Role),
-		Architectures: in.Architectures,
-	}
-	if in.PackageType != nil && *in.PackageType != "" {
-		cfg.PackageType = *in.PackageType
-	}
-	if err := s.Reg.Put(cfg); err != nil {
-		awsserver.WriteJSON(w, http.StatusInternalServerError, awsserver.ErrorResponse{Type: "ServiceException", Message: err.Error()})
-		return
-	}
-	arn := functionArnFor(region, cfg.FunctionName)
-	awsserver.WriteJSON(w, http.StatusOK, createFunctionResp{
-		FunctionName:     cfg.FunctionName,
-		FunctionArn:      arn,
-		Role:              in.Role,
-		MemorySize:        &cfg.MemorySize,
-		Timeout:           &cfg.Timeout,
-		Handler:           in.Handler,
-		PackageType:       cfg.PackageType,
-		Architectures:     cfg.Architectures,
-		State:              "Active",
-		LastUpdateStatus:   "Successful",
-	})
+	awsserver.WriteJSON(w, http.StatusOK, cfg.configuration(region, "$LATEST"))
 }
 
 func functionArnFor(region, name string) string {
@@ -229,69 +201,191 @@ func derefInt(p *int, def int) int {
 	return *p
 }
 
-// --- GetFunction / Delete / List ---
-
 type nameOnly struct {
 	FunctionName *string `json:"FunctionName"`
+	Resource     *string `json:"Resource"`
 }
 
-type getFunctionResp struct {
-	Configuration FunctionConfig `json:"Configuration"`
-	Code          *struct {
-		ResolvedImageUri *string `json:"ResolvedImageUri"`
-	} `json:"Code,omitempty"`
-}
-
-func (s *Service) handleGetFunction(w http.ResponseWriter, body []byte) {
+func functionNameFromBody(body []byte) string {
 	var in nameOnly
 	_ = json.Unmarshal(body, &in)
-	if in.FunctionName == nil || *in.FunctionName == "" {
-		awsserver.WriteJSON(w, http.StatusBadRequest, awsserver.ErrorResponse{Type: "InvalidParameterValueException", Message: "FunctionName is required"})
+	if in.FunctionName != nil {
+		return *in.FunctionName
+	}
+	return ""
+}
+
+func (s *Service) handleGetFunction(w http.ResponseWriter, body []byte, region string) {
+	cfg, aerr := s.loadFunction(functionNameFromBody(body))
+	if aerr != nil {
+		writeAPIErrorJSON(w, aerr)
 		return
 	}
-	cfg, err := s.Reg.Get(*in.FunctionName)
-	if err != nil {
-		awsserver.WriteJSON(w, http.StatusInternalServerError, awsserver.ErrorResponse{Type: "ServiceException", Message: err.Error()})
+	awsserver.WriteJSON(w, http.StatusOK, cfg.getFunctionOutput(region))
+}
+
+func (s *Service) handleGetFunctionConfiguration(w http.ResponseWriter, body []byte, region string) {
+	cfg, aerr := s.loadFunction(functionNameFromBody(body))
+	if aerr != nil {
+		writeAPIErrorJSON(w, aerr)
 		return
 	}
-	if cfg == nil {
-		awsserver.WriteJSON(w, http.StatusNotFound, awsserver.ErrorResponse{Type: "ResourceNotFoundException", Message: "Function not found: " + *in.FunctionName})
-		return
-	}
-	uri := cfg.ImageURI
-	awsserver.WriteJSON(w, http.StatusOK, getFunctionResp{
-		Configuration: *cfg,
-		Code: &struct {
-			ResolvedImageUri *string `json:"ResolvedImageUri"`
-		}{ResolvedImageUri: &uri},
-	})
+	awsserver.WriteJSON(w, http.StatusOK, cfg.configuration(region, "$LATEST"))
 }
 
 func (s *Service) handleDeleteFunction(w http.ResponseWriter, body []byte) {
-	var in nameOnly
-	_ = json.Unmarshal(body, &in)
-	if in.FunctionName == nil || *in.FunctionName == "" {
-		awsserver.WriteJSON(w, http.StatusBadRequest, awsserver.ErrorResponse{Type: "InvalidParameterValueException", Message: "FunctionName is required"})
+	if aerr := s.deleteFunction(functionNameFromBody(body)); aerr != nil {
+		writeAPIErrorJSON(w, aerr)
 		return
 	}
-	if err := s.Reg.Delete(*in.FunctionName); err != nil {
-		awsserver.WriteJSON(w, http.StatusInternalServerError, awsserver.ErrorResponse{Type: "ServiceException", Message: err.Error()})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Service) handleUpdateFunctionCode(w http.ResponseWriter, body []byte, region string) {
+	var in updateCodeInput
+	_ = json.Unmarshal(body, &in)
+	cfg, aerr := s.updateFunctionCode(functionNameFromBody(body), in)
+	if aerr != nil {
+		writeAPIErrorJSON(w, aerr)
+		return
+	}
+	awsserver.WriteJSON(w, http.StatusOK, cfg.configuration(region, "$LATEST"))
+}
+
+func (s *Service) handleUpdateFunctionConfiguration(w http.ResponseWriter, body []byte, region string) {
+	var in updateConfigInput
+	_ = json.Unmarshal(body, &in)
+	cfg, aerr := s.updateFunctionConfiguration(functionNameFromBody(body), in)
+	if aerr != nil {
+		writeAPIErrorJSON(w, aerr)
+		return
+	}
+	awsserver.WriteJSON(w, http.StatusOK, cfg.configuration(region, "$LATEST"))
+}
+
+func (s *Service) handleListVersions(w http.ResponseWriter, body []byte, region string) {
+	vers, aerr := s.listVersions(functionNameFromBody(body), region)
+	if aerr != nil {
+		writeAPIErrorJSON(w, aerr)
+		return
+	}
+	awsserver.WriteJSON(w, http.StatusOK, map[string]any{"Versions": vers})
+}
+
+func (s *Service) handlePublishVersion(w http.ResponseWriter, body []byte, region string) {
+	cfg, aerr := s.loadFunction(functionNameFromBody(body))
+	if aerr != nil {
+		writeAPIErrorJSON(w, aerr)
+		return
+	}
+	if aerr := s.publishVersion(cfg); aerr != nil {
+		writeAPIErrorJSON(w, aerr)
+		return
+	}
+	got, err := s.Reg.Get(cfg.FunctionName)
+	if err != nil || got == nil || len(got.PublishedVersions) == 0 {
+		writeAPIErrorJSON(w, errService("publish failed"))
+		return
+	}
+	awsserver.WriteJSON(w, http.StatusOK, got.configuration(region, got.PublishedVersions[len(got.PublishedVersions)-1]))
+}
+
+func resourceFromBody(body []byte) string {
+	var in nameOnly
+	_ = json.Unmarshal(body, &in)
+	if in.Resource != nil {
+		return *in.Resource
+	}
+	if in.FunctionName != nil {
+		return *in.FunctionName
+	}
+	return ""
+}
+
+func (s *Service) handleListTags(w http.ResponseWriter, body []byte) {
+	tags, aerr := s.listTags(resourceFromBody(body))
+	if aerr != nil {
+		writeAPIErrorJSON(w, aerr)
+		return
+	}
+	awsserver.WriteJSON(w, http.StatusOK, map[string]any{"Tags": tags})
+}
+
+func (s *Service) handleTagResource(w http.ResponseWriter, body []byte) {
+	var in struct {
+		Resource *string           `json:"Resource"`
+		Tags     map[string]string `json:"Tags"`
+	}
+	_ = json.Unmarshal(body, &in)
+	arn := ""
+	if in.Resource != nil {
+		arn = *in.Resource
+	}
+	if aerr := s.tagResource(arn, in.Tags); aerr != nil {
+		writeAPIErrorJSON(w, aerr)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Service) handleUntagResource(w http.ResponseWriter, body []byte) {
+	var in struct {
+		Resource *string  `json:"Resource"`
+		TagKeys  []string `json:"TagKeys"`
+	}
+	_ = json.Unmarshal(body, &in)
+	arn := ""
+	if in.Resource != nil {
+		arn = *in.Resource
+	}
+	if aerr := s.untagResource(arn, in.TagKeys); aerr != nil {
+		writeAPIErrorJSON(w, aerr)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Service) handleGetConcurrency(w http.ResponseWriter, body []byte) {
+	cfg, aerr := s.loadFunction(functionNameFromBody(body))
+	if aerr != nil {
+		writeAPIErrorJSON(w, aerr)
+		return
+	}
+	out := map[string]any{}
+	if cfg.ReservedConcurrentExecutions != nil {
+		out["ReservedConcurrentExecutions"] = *cfg.ReservedConcurrentExecutions
+	}
+	awsserver.WriteJSON(w, http.StatusOK, out)
+}
+
+func (s *Service) handlePutConcurrency(w http.ResponseWriter, body []byte) {
+	var in struct {
+		FunctionName                 *string `json:"FunctionName"`
+		ReservedConcurrentExecutions *int    `json:"ReservedConcurrentExecutions"`
+	}
+	_ = json.Unmarshal(body, &in)
+	name := derefString(in.FunctionName)
+	if in.ReservedConcurrentExecutions == nil {
+		writeAPIErrorJSON(w, errInvalid("ReservedConcurrentExecutions is required"))
+		return
+	}
+	if aerr := s.putConcurrency(name, *in.ReservedConcurrentExecutions); aerr != nil {
+		writeAPIErrorJSON(w, aerr)
+		return
+	}
+	awsserver.WriteJSON(w, http.StatusOK, map[string]any{"ReservedConcurrentExecutions": *in.ReservedConcurrentExecutions})
+}
+
+func (s *Service) handleDeleteConcurrency(w http.ResponseWriter, body []byte) {
+	if aerr := s.deleteConcurrency(functionNameFromBody(body)); aerr != nil {
+		writeAPIErrorJSON(w, aerr)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 type listFuncResp struct {
-	Functions []functionSummary `json:"Functions"`
-}
-
-type functionSummary struct {
-	FunctionName      string  `json:"FunctionName"`
-	FunctionArn        string  `json:"FunctionArn"`
-	PackageType        string  `json:"PackageType"`
-	MemorySize         *int   `json:"MemorySize"`
-	Timeout            *int   `json:"Timeout"`
-	Architectures      []string `json:"Architectures,omitempty"`
+	Functions []functionConfiguration `json:"Functions"`
 }
 
 func (s *Service) handleListFunctions(w http.ResponseWriter, r *http.Request, signRegion string) {
@@ -304,36 +398,21 @@ func (s *Service) handleListFunctions(w http.ResponseWriter, r *http.Request, si
 	if region == "" {
 		region = signRegion
 	}
-	var out []functionSummary
+	var out []functionConfiguration
 	for _, n := range names {
 		c, err := s.Reg.Get(n)
 		if err != nil || c == nil {
 			continue
 		}
-		rg := c.Region
-		if rg == "" {
-			rg = region
-		}
-		m := c.MemorySize
-		t := c.Timeout
-		out = append(out, functionSummary{
-			FunctionName: c.FunctionName,
-			FunctionArn:  functionArnFor(rg, c.FunctionName),
-			PackageType:  c.PackageType,
-			MemorySize:   &m,
-			Timeout:      &t,
-			Architectures: c.Architectures,
-		})
+		out = append(out, c.configuration(region, "$LATEST"))
 	}
 	awsserver.WriteJSON(w, http.StatusOK, listFuncResp{Functions: out})
 }
 
-// --- Invoke ---
-
 type invokeRequest struct {
-	FunctionName  *string          `json:"FunctionName"`
-	Payload       *json.RawMessage `json:"Payload"`
-	InvocationType *string         `json:"InvocationType"`
+	FunctionName   *string          `json:"FunctionName"`
+	Payload        *json.RawMessage `json:"Payload"`
+	InvocationType *string          `json:"InvocationType"`
 }
 
 type invokeResponse struct {
@@ -358,11 +437,15 @@ func (s *Service) handleInvoke(w http.ResponseWriter, body []byte, region string
 	if in.Payload != nil && len(*in.Payload) > 0 {
 		payload = *in.Payload
 	}
+	s.writeJSONInvoke(w, *in.FunctionName, region, payload)
+}
+
+func (s *Service) writeJSONInvoke(w http.ResponseWriter, functionName, region string, payload []byte) {
 	if !DockerCLIAvailable() {
 		awsserver.WriteJSON(w, http.StatusInternalServerError, awsserver.ErrorResponse{Type: "ServiceException", Message: "lambda: docker CLI not in PATH"})
 		return
 	}
-	out, status, err := s.InvokeWithPayload(context.Background(), *in.FunctionName, region, payload)
+	out, status, err := s.InvokeWithPayload(context.Background(), functionName, region, payload)
 	if err != nil {
 		if strings.Contains(err.Error(), "function not found") {
 			awsserver.WriteJSON(w, http.StatusNotFound, awsserver.ErrorResponse{Type: "ResourceNotFoundException", Message: err.Error()})
@@ -384,13 +467,49 @@ func (s *Service) handleInvoke(w http.ResponseWriter, body []byte, region string
 	awsserver.WriteJSON(w, http.StatusOK, inv)
 }
 
-// --- Event source (SQS) ---
-
 type createESMReq struct {
-	EventSourceArn  *string `json:"EventSourceArn"`
-	FunctionName    *string `json:"FunctionName"`
-	BatchSize       *int    `json:"BatchSize"`
-	Enabled         *bool   `json:"Enabled"`
+	EventSourceArn *string           `json:"EventSourceArn"`
+	FunctionName   *string           `json:"FunctionName"`
+	BatchSize      *int              `json:"BatchSize"`
+	Enabled        *bool             `json:"Enabled"`
+	Tags           map[string]string `json:"Tags"`
+}
+
+func (s *Service) createMapping(in createESMReq, region string) (EventSourceMapping, *apiError) {
+	if in.EventSourceArn == nil || in.FunctionName == nil {
+		return EventSourceMapping{}, errInvalid("EventSourceArn and FunctionName are required")
+	}
+	arn := strings.TrimSpace(*in.EventSourceArn)
+	if _, _, err := parseSQSResourceFromARN(arn); err != nil {
+		return EventSourceMapping{}, errInvalid("EventSourceArn must be an SQS queue ARN: " + err.Error())
+	}
+	fn, aerr := s.loadFunction(*in.FunctionName)
+	if aerr != nil {
+		return EventSourceMapping{}, aerr
+	}
+	u := newUUIDv4()
+	st := "Enabled"
+	if in.Enabled != nil && !*in.Enabled {
+		st = "Disabled"
+	}
+	bs := 10
+	if in.BatchSize != nil && *in.BatchSize > 0 {
+		bs = *in.BatchSize
+	}
+	m := EventSourceMapping{
+		UUID:           u,
+		EventSourceArn: arn,
+		FunctionName:   fn.FunctionName,
+		FunctionArn:    functionArnFor(fn.regionOr(region), fn.FunctionName),
+		State:          st,
+		BatchSize:      bs,
+		LastModified:   time.Now().UTC().Format(time.RFC3339),
+		Tags:           in.Tags,
+	}
+	if err := s.Events.AddEventSourceMapping(m); err != nil {
+		return EventSourceMapping{}, errConflict(err.Error())
+	}
+	return m, nil
 }
 
 func (s *Service) handleCreateEventSourceMapping(w http.ResponseWriter, body []byte, region string) {
@@ -399,44 +518,15 @@ func (s *Service) handleCreateEventSourceMapping(w http.ResponseWriter, body []b
 		awsserver.WriteJSON(w, http.StatusBadRequest, awsserver.ErrorResponse{Type: "InvalidParameterValueException", Message: err.Error()})
 		return
 	}
-	if in.EventSourceArn == nil || in.FunctionName == nil {
-		awsserver.WriteJSON(w, http.StatusBadRequest, awsserver.ErrorResponse{Type: "InvalidParameterValueException", Message: "EventSourceArn and FunctionName are required"})
+	m, aerr := s.createMapping(in, region)
+	if aerr != nil {
+		writeAPIErrorJSON(w, aerr)
 		return
 	}
-	arn := strings.TrimSpace(*in.EventSourceArn)
-	qr, _, err := parseSQSResourceFromARN(arn)
-	if err != nil {
-		awsserver.WriteJSON(w, http.StatusBadRequest, awsserver.ErrorResponse{Type: "InvalidParameterValueException", Message: "EventSourceArn must be an SQS queue ARN: " + err.Error()})
-		return
-	}
-	_ = qr   // queue’s region in the ARN (should match ReceiveMessage’s region for v1)
-	_ = region
-	if fn, err := s.Reg.Get(*in.FunctionName); err != nil {
-		awsserver.WriteJSON(w, http.StatusInternalServerError, awsserver.ErrorResponse{Type: "ServiceException", Message: err.Error()})
-		return
-	} else if fn == nil {
-		awsserver.WriteJSON(w, http.StatusNotFound, awsserver.ErrorResponse{Type: "ResourceNotFoundException", Message: "function not found"})
-		return
-	}
-	u := newUUIDv4()
-	st := "Enabled"
-	if in.Enabled != nil && !*in.Enabled {
-		st = "Disabled"
-	}
-	bs := 1
-	if in.BatchSize != nil && *in.BatchSize > 0 {
-		bs = *in.BatchSize
-	}
-	m := EventSourceMapping{UUID: u, EventSourceArn: arn, FunctionName: *in.FunctionName, State: st, BatchSize: bs}
-	if err := s.Events.AddEventSourceMapping(m); err != nil {
-		awsserver.WriteJSON(w, http.StatusBadRequest, awsserver.ErrorResponse{Type: "ResourceConflictException", Message: err.Error()})
-		return
-	}
-	awsserver.WriteJSON(w, http.StatusOK, m)
+	awsserver.WriteJSON(w, http.StatusOK, s.mappingResponse(m, region))
 }
 
 func parseSQSResourceFromARN(arn string) (region, queueName string, err error) {
-	// arn:aws:sqs:region:account:queuename
 	arn = strings.TrimSpace(arn)
 	const p = "arn:aws:sqs:"
 	if !strings.HasPrefix(arn, p) {
@@ -458,42 +548,141 @@ func newUUIDv4() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
-type delESMReq struct {
-	UUID *string `json:"UUID"`
+func uuidFromReq(r *http.Request, body []byte) string {
+	var in struct {
+		UUID *string `json:"UUID"`
+	}
+	_ = json.Unmarshal(body, &in)
+	if in.UUID != nil && strings.TrimSpace(*in.UUID) != "" {
+		return strings.TrimSpace(*in.UUID)
+	}
+	if r != nil {
+		return strings.TrimSpace(r.URL.Query().Get("UUID"))
+	}
+	return ""
 }
 
-func (s *Service) handleDeleteEventSourceMapping(w http.ResponseWriter, r *http.Request, body []byte) {
-	var in delESMReq
+func (s *Service) handleGetEventSourceMapping(w http.ResponseWriter, r *http.Request, body []byte, region string) {
+	uuid := uuidFromReq(r, body)
+	if uuid == "" {
+		writeAPIErrorJSON(w, errInvalid("UUID is required"))
+		return
+	}
+	m, err := s.Events.GetByUUID(uuid)
+	if err != nil {
+		writeAPIErrorJSON(w, errService(err.Error()))
+		return
+	}
+	if m == nil {
+		writeAPIErrorJSON(w, errNotFound("event source mapping not found"))
+		return
+	}
+	awsserver.WriteJSON(w, http.StatusOK, s.mappingResponse(*m, region))
+}
+
+func (s *Service) updateMapping(uuid string, body []byte, region string) (EventSourceMapping, *apiError) {
+	if uuid == "" {
+		return EventSourceMapping{}, errInvalid("UUID is required")
+	}
+	m, err := s.Events.GetByUUID(uuid)
+	if err != nil {
+		return EventSourceMapping{}, errService(err.Error())
+	}
+	if m == nil {
+		return EventSourceMapping{}, errNotFound("event source mapping not found")
+	}
+	var in struct {
+		FunctionName *string `json:"FunctionName"`
+		BatchSize    *int    `json:"BatchSize"`
+		Enabled      *bool   `json:"Enabled"`
+	}
 	_ = json.Unmarshal(body, &in)
-	uuid := ""
-	if in.UUID != nil {
-		uuid = strings.TrimSpace(*in.UUID)
+	if in.FunctionName != nil && *in.FunctionName != "" {
+		fn, aerr := s.loadFunction(*in.FunctionName)
+		if aerr != nil {
+			return EventSourceMapping{}, aerr
+		}
+		m.FunctionName = fn.FunctionName
+		m.FunctionArn = functionArnFor(fn.regionOr(region), fn.FunctionName)
 	}
-	if uuid == "" {
-		uuid = strings.TrimSpace(r.URL.Query().Get("UUID"))
+	if in.BatchSize != nil && *in.BatchSize > 0 {
+		m.BatchSize = *in.BatchSize
 	}
+	if in.Enabled != nil {
+		if *in.Enabled {
+			m.State = "Enabled"
+		} else {
+			m.State = "Disabled"
+		}
+	}
+	m.LastModified = time.Now().UTC().Format(time.RFC3339)
+	if err := s.Events.UpdateByUUID(*m); err != nil {
+		return EventSourceMapping{}, errService(err.Error())
+	}
+	return *m, nil
+}
+
+func (s *Service) handleUpdateEventSourceMapping(w http.ResponseWriter, r *http.Request, body []byte, region string) {
+	m, aerr := s.updateMapping(uuidFromReq(r, body), body, region)
+	if aerr != nil {
+		writeAPIErrorJSON(w, aerr)
+		return
+	}
+	awsserver.WriteJSON(w, http.StatusOK, s.mappingResponse(m, region))
+}
+
+func (s *Service) handleDeleteEventSourceMapping(w http.ResponseWriter, r *http.Request, body []byte, region string) {
+	uuid := uuidFromReq(r, body)
 	if uuid == "" {
-		awsserver.WriteJSON(w, http.StatusBadRequest, awsserver.ErrorResponse{Type: "InvalidParameterValueException", Message: "UUID is required"})
+		writeAPIErrorJSON(w, errInvalid("UUID is required"))
+		return
+	}
+	m, err := s.Events.GetByUUID(uuid)
+	if err != nil {
+		writeAPIErrorJSON(w, errService(err.Error()))
+		return
+	}
+	if m == nil {
+		writeAPIErrorJSON(w, errNotFound("event source mapping not found"))
 		return
 	}
 	if err := s.Events.DeleteByUUID(uuid); err != nil {
-		awsserver.WriteJSON(w, http.StatusNotFound, awsserver.ErrorResponse{Type: "ResourceNotFoundException", Message: err.Error()})
+		writeAPIErrorJSON(w, errNotFound(err.Error()))
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	m.State = "Deleting"
+	awsserver.WriteJSON(w, http.StatusOK, s.mappingResponse(*m, region))
 }
 
-type listESMResp struct {
-	EventSourceMappings []EventSourceMapping `json:"EventSourceMappings"`
-}
-
-func (s *Service) handleListEventSourceMappings(w http.ResponseWriter, _ []byte) {
+func (s *Service) handleListEventSourceMappings(w http.ResponseWriter, body []byte, region string) {
 	list, err := s.Events.ListEventSourceMappings()
 	if err != nil {
 		awsserver.WriteJSON(w, http.StatusInternalServerError, awsserver.ErrorResponse{Type: "ServiceException", Message: err.Error()})
 		return
 	}
-	awsserver.WriteJSON(w, http.StatusOK, listESMResp{EventSourceMappings: list})
+	var filterFn, filterARN string
+	var in struct {
+		FunctionName   *string `json:"FunctionName"`
+		EventSourceArn *string `json:"EventSourceArn"`
+	}
+	_ = json.Unmarshal(body, &in)
+	if in.FunctionName != nil {
+		filterFn = *in.FunctionName
+	}
+	if in.EventSourceArn != nil {
+		filterARN = *in.EventSourceArn
+	}
+	out := make([]map[string]any, 0, len(list))
+	for _, m := range list {
+		if filterFn != "" && m.FunctionName != filterFn && m.FunctionArn != filterFn {
+			continue
+		}
+		if filterARN != "" && m.EventSourceArn != filterARN {
+			continue
+		}
+		out = append(out, s.mappingResponse(m, region))
+	}
+	awsserver.WriteJSON(w, http.StatusOK, map[string]any{"EventSourceMappings": out})
 }
 
 func buildSQSEventForLambda(region, queueName string, msgs []sqs.Message) ([]byte, error) {
@@ -510,12 +699,12 @@ func buildSQSEventForLambda(region, queueName string, msgs []sqs.Message) ([]byt
 	var recs []rec
 	for _, m := range msgs {
 		recs = append(recs, rec{
-			MessageId:     m.MessageID,
-			ReceiptHandle: m.ReceiptHandle,
-			Body:          m.Body,
-			AwsRegion:     region,
+			MessageId:      m.MessageID,
+			ReceiptHandle:  m.ReceiptHandle,
+			Body:           m.Body,
+			AwsRegion:      region,
 			EventSourceARN: arn,
-			EventSource:   "aws:sqs",
+			EventSource:    "aws:sqs",
 		})
 	}
 	ev := struct {

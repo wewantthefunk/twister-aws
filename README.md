@@ -12,10 +12,10 @@ Run commands from the **repository root** so relative paths resolve.
 | `.agents/AI_CODING_GUIDE.md` | **Contributor & AI assistant guide** — project purpose, patterns, tests, when to update this README |
 | `docs/LAMBDA.md` | **Lambda** feature: Docker requirement, `lambdaDataPath` / **`TWISTER_LAMBDA_DATA_PATH`**, `aws lambda` CLI, SQS → Lambda (dequeue trigger) |
 | `cmd/twister/` | `main` — compose config, credentials, `awsserver` routes, and listen |
-| `internal/awsserver/` | **SigV4**; `PrimaryHandler` routes **S3** `GET`/`HEAD`/`PUT`/`DELETE` on `/bucket/...` and S3 Control tagging on `/v20180820/...`, then `POST /` to JSON **1.1**, **IAM/EC2/SQS** form APIs, or **Lambda** |
+| `internal/awsserver/` | **SigV4**; `PrimaryHandler` routes **S3** `GET`/`HEAD`/`PUT`/`DELETE` on `/bucket/...`, S3 Control tagging on `/v20180820/...`, **Lambda** rest-json paths, then `POST /` to JSON **1.1**, **IAM/EC2/SQS** form APIs, or **Lambda** |
 | `internal/s3buckets/` | **S3** bucket operations as directories under **`s3DataPath`** (default **`buckets`**) |
 | `internal/sqs/` | **SQS** queue files under **`sqsDataPath`** (default **`sqs`**) and optional post-dequeue hook to **`internal/lambda`** |
-| `internal/lambda/` | **Lambda** JSON 1.1 API subset (`lambda` / **`Lambda_20150331`**) — registry on disk, **Docker** `run` per invoke |
+| `internal/lambda/` | **Lambda** rest-json and JSON 1.1 API subset (`lambda` / **`Lambda_20150331`**) — registry on disk, **Docker** `run` per invoke |
 | `internal/ec2/` | **EC2** Query API subset (SigV4 scope **`ec2`**, form POST, XML) — VPC/subnet/SG/keypair state on disk; **`RunInstances`** uses **Docker** + **`ec2-ami-catalog.json`** |
 | `internal/iam/` | **IAM** Query API subset (users, access keys, tags → XML); keys persist to **`credentials.csv`**, user metadata to **`iam.json`** |
 | `internal/sts/` | **STS** Query API subset (`GetCallerIdentity` → XML) for CLI / Terraform provider bootstrap |
@@ -46,7 +46,7 @@ Run commands from the **repository root** so relative paths resolve.
 - **`s3`** — **REST** (not `X-Amz-Target`): e.g. **`PUT /bucket-name`** to create, **`HEAD /bucket-name`**, **`GET /bucket-name?location`**, bucket tagging, and **`DELETE /bucket-name`** to remove an empty bucket, with SigV4 scope **`s3`**, matching **`aws s3 mb` / `aws s3 rb`**. Terraform `aws_s3_bucket` also uses S3 Control tagging under **`/v20180820/tags/{arn}`** (scope **`s3`** or **`s3-control`**).
 - **`sqs`** — SQS is **not** the same `POST` + `X-Amz-Target` path as JSON 1.1 secrets/ssm: the router branches on credential scope **`sqs`** to **`internal/sqs`** (form or JSON 1.0, depending on the client). Supported operations include **`CreateQueue`**, **`GetQueueUrl`**, **`ListQueues`**, **`GetQueueAttributes`**, **`SetQueueAttributes`**, **`DeleteQueue`**, **`ListQueueTags`**, **`TagQueue`**, **`UntagQueue`**, plus send/receive/delete/purge.
 - **`sts`** — **STS** is the same **form-encoded** Query path as IAM (`Action=GetCallerIdentity`, Version **`2011-06-15`**). Twister returns account **`000000000000`** and ARN **`arn:aws:iam::000000000000:user/default`**.
-- **`lambda`** — **JSON 1.1** + `X-Amz-Target` prefix **`Lambda_20150331`** (SigV4 scope must be **`lambda`**), implemented in **`internal/lambda`**. See **`docs/LAMBDA.md`**.
+- **`lambda`** — **rest-json** paths such as **`POST /2015-03-31/functions`** (current AWS CLI and Terraform) and the older **JSON 1.1** + `X-Amz-Target` prefix **`Lambda_20150331`**. SigV4 scope must be **`lambda`**. Implemented in **`internal/lambda`**. See **`docs/LAMBDA.md`**.
 - **`ec2`** — **EC2** is the same **form-encoded** path as IAM/SQS (no `X-Amz-Target`): the router dispatches credential scope **`ec2`** to **`internal/ec2`**. Version **`2016-11-15`** is accepted. See § **EC2 emulation** below.
 
 Add another JSON 1.1 product by implementing `Service` and passing it to `awsserver.NewRouter` in `main`. Add S3–style behavior in `s3buckets` and route it from `awsserver.PrimaryHandler`. IAM, EC2, SQS, and STS stay on the form/query path.
@@ -393,6 +393,7 @@ provider "aws" {
     s3              = "http://localhost:8080"
     s3control       = "http://localhost:8080"
     iam             = "http://localhost:8080"
+    lambda          = "http://localhost:8080"
   }
 }
 
@@ -435,11 +436,30 @@ resource "aws_iam_user" "demo" {
 resource "aws_iam_access_key" "demo" {
   user = aws_iam_user.demo.name
 }
+
+resource "aws_lambda_function" "demo" {
+  function_name = "tf-demo-fn"
+  role          = "arn:aws:iam::000000000000:role/twister"
+  package_type  = "Image"
+  image_uri     = "twister-echo:local"
+  timeout       = 10
+  memory_size   = 256
+
+  tags = {
+    owner = "tf"
+  }
+}
+
+resource "aws_lambda_event_source_mapping" "demo" {
+  event_source_arn = aws_sqs_queue.demo.arn
+  function_name    = aws_lambda_function.demo.arn
+  batch_size       = 1
+}
 ```
 
 Set **`s3_use_path_style = true`** so the provider talks to Twister with path-style URLs (`/bucket` rather than `bucket.localhost`). Point both **`s3`** and **`s3control`** at Twister: `aws_s3_bucket` reads and updates tags through S3 Control `ListTagsForResource` / `TagResource` / `UntagResource`, then falls back to `GetBucketTagging` / `PutBucketTagging` / `DeleteBucketTagging`. Use a hostname endpoint such as **`http://localhost:8080`**, not an IP address: the S3 Control client prefixes the account ID onto the host (`000000000000.localhost`), and Twister must accept that connection.
 
-`aws_ssm_parameter`, `aws_sqs_queue`, `aws_secretsmanager_secret`, `aws_secretsmanager_secret_version`, `aws_s3_bucket`, `aws_iam_user`, and `aws_iam_access_key` create, refresh, update, and destroy against Twister. The AWS provider still waits through its SQS create/delete confirmation polls, so queue apply and destroy take longer than the SSM parameter even though Twister is immediately consistent.
+`aws_ssm_parameter`, `aws_sqs_queue`, `aws_secretsmanager_secret`, `aws_secretsmanager_secret_version`, `aws_s3_bucket`, `aws_iam_user`, `aws_iam_access_key`, `aws_lambda_function`, and `aws_lambda_event_source_mapping` create, refresh, update, and destroy against Twister. Lambda Terraform uses the rest-json API (`/2015-03-31/functions`, tags, configuration, and code). Twister Lambda v1 is container-image only, so set `package_type = "Image"` and `image_uri`. The AWS provider still waits through its SQS create/delete confirmation polls, so queue apply and destroy take longer than the SSM parameter even though Twister is immediately consistent.
 
 ### S3 (buckets on disk)
 
@@ -477,7 +497,7 @@ In **Docker**, mount your data directory to **`/app`**: the default bucket root 
 Twister can **create**, **invoke**, and **list** function definitions that point at **container images**; each invoke runs `docker run` with the event JSON on **stdin** and reads the result from **stdout** (not full AWS parity — see the doc).
 
 - **Full instructions:** **`docs/LAMBDA.md`** (docker CLI, `TWISTER_LAMBDA_DATA_PATH`, `create-function` / `invoke`, **event source mapping** for SQS, and the v1 “invoke after dequeue” behavior for **S3 → SQS → Lambda** style flows).
-- **Credential scope** for the CLI: **`lambda`**; **`X-Amz-Target`** uses the **`Lambda_20150331.***` prefix, like the real AWS API.
+- **Credential scope** for the CLI: **`lambda`**. Current AWS CLI uses rest-json URLs under `/2015-03-31/`. JSON 1.1 clients can still send **`X-Amz-Target`** with the **`Lambda_20150331.***` prefix.
 
 ## Docker (Makefile)
 
@@ -507,7 +527,7 @@ Same as **`go test ./...`**.
 - **S3:** path-style **`PUT/GET/HEAD/DELETE`**: **CreateBucket** / **HeadBucket** / **GetBucketLocation** / **GetBucketAcl** / bucket tagging / **DeleteBucket** on `/{bucket}`; **PutObject** / **GetObject** / **DeleteObject** on `/{bucket}/{key}` (arbitrary `key` depth under **`s3DataPath`/`{region}`/`{bucket}`**). Terraform **`aws_s3_bucket`** uses those calls plus S3 Control tagging. Optional bucket configs Terraform reads (policy, CORS, website, lifecycle, …) return AWS “not configured” errors. `GET` a bucket name alone (list objects v1) is not fully modeled.
 - **SQS:** per-region queue JSON files; clients use credential scope **`sqs`**. S3 can enqueue **S3 event** payloads to a queue; see the repo’s SQS implementation for supported operations. Optional **SQS → Lambda** mapping: **`docs/LAMBDA.md`**. Terraform **`aws_sqs_queue`** uses **`CreateQueue`**, **`GetQueueAttributes`**, **`SetQueueAttributes`**, tags, and **`DeleteQueue`**. JSON error responses include the `x-amzn-query-error` header so the AWS SDK reports Query-compatible codes such as `AWS.SimpleQueueService.NonExistentQueue`.
 - **STS:** **`GetCallerIdentity`** on the Query API (form body). The credential scope must be **`sts`**.
-- **Lambda:** subset of the **`Lambda_20150331`** control/invoke API; **Docker** required on the host. See **`docs/LAMBDA.md`** and **`internal/lambda`**.
+- **Lambda:** subset of the Lambda rest-json and **`Lambda_20150331`** control/invoke API; **Docker** required on the host for invoke. Terraform **`aws_lambda_function`** and **`aws_lambda_event_source_mapping`** use Create/Get/Update/Delete, tags, versions, and concurrency. See **`docs/LAMBDA.md`** and **`internal/lambda`**.
 - **IAM:** Query API users and access keys (`CreateUser`, `GetUser`, `UpdateUser`, `DeleteUser`, `ListUserTags`, `TagUser`, `UntagUser`, `CreateAccessKey`, `ListAccessKeys`, `UpdateAccessKey`, `DeleteAccessKey`). Inactive keys stay in **`credentials.csv`** but are rejected by SigV4. The credential scope must be **`iam`**, not `secretsmanager` or `ssm`. Terraform **`aws_iam_user`** and **`aws_iam_access_key`** use these calls.
 - SigV4 checks use the per-service name in the credential scope (e.g. **`secretsmanager`**, **`ssm`**, **`iam`**, **`lambda`**, **`sts`**, plus **`s3`**, **`sqs`** for the respective wire paths), optional **±15 minute** clock skew on `X-Amz-Date`, and support for **`UNSIGNED-PAYLOAD`**, **empty** `X-Amz-Content-Sha256` (hashed body), or a **hex** content SHA256, matching common AWS CLI / SDK behavior. For **JSON 1.1** services, the scope’s service name must **match** the normalized `X-Amz-Target` prefix.
 

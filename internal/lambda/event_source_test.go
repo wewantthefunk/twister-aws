@@ -31,6 +31,14 @@ func TestEventSourceStore_AddFindDelete(t *testing.T) {
 	if fn2 != "" {
 		t.Fatalf("different region: expected no match, got %q", fn2)
 	}
+	got, err := s.GetByUUID("u1")
+	if err != nil || got == nil || got.FunctionName != "f1" {
+		t.Fatalf("GetByUUID: %+v %v", got, err)
+	}
+	got.BatchSize = 5
+	if err := s.UpdateByUUID(*got); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.DeleteByUUID("u1"); err != nil {
 		t.Fatal(err)
 	}

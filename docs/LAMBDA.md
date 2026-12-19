@@ -1,6 +1,6 @@
 # Lambda-like behavior in Twister
 
-Twister exposes a **subset** of the AWS Lambda control and invoke API (JSON 1.1, `X-Amz-Target` `Lambda_20150331.*`) with **SigV4** signing, the same way as Secrets Manager and SSM. Functions are **Docker images** you provide; Twister runs `docker run --rm -i` per invocation.
+Twister exposes a **subset** of the AWS Lambda control and invoke API with **SigV4** signing. Current AWS CLI and Terraform use the **rest-json** paths (`POST /2015-03-31/functions`, `GET /2015-03-31/functions/{name}`, tags under `/2017-03-31/tags/{arn}`). Older clients can still use JSON 1.1 with `X-Amz-Target` `Lambda_20150331.*`. Functions are **Docker images** you provide; Twister runs `docker run --rm -i` per invocation.
 
 ## Twister inside Docker
 

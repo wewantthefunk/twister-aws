@@ -331,6 +331,55 @@ func TestVerify_acceptsValidSignature_s3_get_queryOutOfOrder(t *testing.T) {
 	}
 }
 
+func TestVerify_lambdaARNPathDoubleEncoding(t *testing.T) {
+	accessKey := "AKTEST"
+	secretKey := "secret"
+	region := "us-east-1"
+	dateStamp := "20200102"
+	amzDate := "20200102T120000Z"
+	host := "127.0.0.1:8080"
+	body := []byte(`{"Tags":{"team":"core"}}`)
+	payloadHash := sha256Hex(body)
+	wirePath := "/2017-03-31/tags/arn%3Aaws%3Alambda%3Aus-east-1%3A000000000000%3Afunction%3Atf-demo-fn"
+	u, err := url.Parse("http://" + host + wirePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hdrs := map[string][]string{
+		"content-type":         {"application/json"},
+		"host":                 {host},
+		"x-amz-content-sha256": {payloadHash},
+		"x-amz-date":           {amzDate},
+	}
+	signedNames := []string{"content-type", "host", "x-amz-content-sha256", "x-amz-date"}
+	sort.Strings(signedNames)
+	signedList := strings.Join(signedNames, ";")
+	cr := canonicalRequest("POST", canonicalPath(u.EscapedPath(), "lambda"), "", signedNames, hdrs, payloadHash)
+	crHash := sha256Hex([]byte(cr))
+	sts := stringToSign(amzDate, dateStamp+"/"+region+"/lambda/aws4_request", crHash)
+	sig := hmacSHA256(signingKey(secretKey, dateStamp, region, "lambda"), sts)
+	sigHex := hex.EncodeToString(sig)
+
+	req := &http.Request{
+		Method: "POST",
+		URL:    u,
+		Host:   host,
+		Header: http.Header{
+			"Content-Type":         {"application/json"},
+			"X-Amz-Content-Sha256": {payloadHash},
+			"X-Amz-Date":           {amzDate},
+			"Authorization":        {formatAuthorization(accessKey, dateStamp, region, "lambda", signedList, sigHex)},
+		},
+	}
+	gotRegion, gotSvc, err := Verify(req, body, map[string]string{accessKey: secretKey}, time.Date(2020, 1, 2, 12, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotRegion != region || gotSvc != "lambda" {
+		t.Fatalf("region = %q service = %q", gotRegion, gotSvc)
+	}
+}
+
 func TestVerify_unknownAccessKey(t *testing.T) {
 	req := httptestMinimalReq(t, "missing", "secret")
 	_, _, err := Verify(req, []byte(`{}`), map[string]string{"other": "x"}, time.Date(2020, 1, 2, 12, 0, 0, 0, time.UTC))
