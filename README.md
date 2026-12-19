@@ -207,7 +207,7 @@ Optional per-AMI **`env`** is merged with **`ec2ContainerExtraEnv`** from `serve
 
 Unknown **`ImageId`** returns **`InvalidAMIID.NotFound`**.
 
-**Supported actions (MVP):** `CreateKeyPair`, `CreateVpc`, `CreateSubnet`, `DescribeVpcs`, `DescribeSubnets`, `CreateSecurityGroup`, `AuthorizeSecurityGroupIngress`, `DescribeSecurityGroups`, `RunInstances` (single instance: **`MinCount`** = **`MaxCount`** = **1**), `DescribeInstances` (including filters **`instance-state-name`**, **`tag:Name`**, **`resource-id`**), `StopInstances`, `StartInstances`, `TerminateInstances`.
+**Supported actions (MVP):** `CreateKeyPair`, `ImportKeyPair`, `DescribeKeyPairs`, `DeleteKeyPair`, `CreateVpc`, `DescribeVpcs`, `DeleteVpc`, `DescribeVpcAttribute`, `ModifyVpcAttribute`, `CreateSubnet`, `DescribeSubnets`, `DeleteSubnet`, `ModifySubnetAttribute`, `CreateSecurityGroup`, `DeleteSecurityGroup`, `AuthorizeSecurityGroupIngress`, `AuthorizeSecurityGroupEgress`, `RevokeSecurityGroupIngress`, `RevokeSecurityGroupEgress`, `DescribeSecurityGroups`, `DescribeSecurityGroupRules`, `RunInstances` (single instance: **`MinCount`** = **`MaxCount`** = **1**), `DescribeInstances` (including filters **`instance-state-name`**, **`tag:Name`**, **`resource-id`**), `DescribeInstanceAttribute`, `DescribeInstanceTypes`, `DescribeInstanceCreditSpecifications`, `DescribeNetworkInterfaces`, `CreateTags`, `DeleteTags`, `DescribeTags`, `StopInstances`, `StartInstances`, `TerminateInstances`. Terraform **`aws_vpc`**, **`aws_subnet`**, **`aws_security_group`**, **`aws_key_pair`**, and **`aws_instance`** use these calls.
 
 **Security group → ports:** for **`RunInstances`**, **TCP** rules where **`FromPort`** = **`ToPort`** > 0 become **`docker run -p <port>:<port>`** (host publishes all interfaces). Other protocols and **`-1`** are ignored for publishing.
 
@@ -394,6 +394,7 @@ provider "aws" {
     s3control       = "http://localhost:8080"
     iam             = "http://localhost:8080"
     lambda          = "http://localhost:8080"
+    ec2             = "http://localhost:8080"
   }
 }
 
@@ -455,11 +456,50 @@ resource "aws_lambda_event_source_mapping" "demo" {
   function_name    = aws_lambda_function.demo.arn
   batch_size       = 1
 }
+
+resource "aws_vpc" "demo" {
+  cidr_block = "10.1.0.0/16"
+
+  tags = {
+    Name = "tf-vpc"
+  }
+}
+
+resource "aws_subnet" "demo" {
+  vpc_id     = aws_vpc.demo.id
+  cidr_block = "10.1.1.0/24"
+}
+
+resource "aws_security_group" "demo" {
+  name        = "tf-sg"
+  description = "tf"
+  vpc_id      = aws_vpc.demo.id
+
+  ingress {
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+
+resource "aws_key_pair" "demo" {
+  key_name   = "tf-key"
+  public_key = file("~/.ssh/id_rsa.pub")
+}
+
+resource "aws_instance" "demo" {
+  ami                    = "ami-0abc123def456"
+  instance_type          = "t3.micro"
+  subnet_id              = aws_subnet.demo.id
+  vpc_security_group_ids = [aws_security_group.demo.id]
+  key_name               = aws_key_pair.demo.key_name
+}
 ```
 
 Set **`s3_use_path_style = true`** so the provider talks to Twister with path-style URLs (`/bucket` rather than `bucket.localhost`). Point both **`s3`** and **`s3control`** at Twister: `aws_s3_bucket` reads and updates tags through S3 Control `ListTagsForResource` / `TagResource` / `UntagResource`, then falls back to `GetBucketTagging` / `PutBucketTagging` / `DeleteBucketTagging`. Use a hostname endpoint such as **`http://localhost:8080`**, not an IP address: the S3 Control client prefixes the account ID onto the host (`000000000000.localhost`), and Twister must accept that connection.
 
-`aws_ssm_parameter`, `aws_sqs_queue`, `aws_secretsmanager_secret`, `aws_secretsmanager_secret_version`, `aws_s3_bucket`, `aws_iam_user`, `aws_iam_access_key`, `aws_lambda_function`, and `aws_lambda_event_source_mapping` create, refresh, update, and destroy against Twister. Lambda Terraform uses the rest-json API (`/2015-03-31/functions`, tags, configuration, and code). Twister Lambda v1 is container-image only, so set `package_type = "Image"` and `image_uri`. The AWS provider still waits through its SQS create/delete confirmation polls, so queue apply and destroy take longer than the SSM parameter even though Twister is immediately consistent.
+`aws_ssm_parameter`, `aws_sqs_queue`, `aws_secretsmanager_secret`, `aws_secretsmanager_secret_version`, `aws_s3_bucket`, `aws_iam_user`, `aws_iam_access_key`, `aws_lambda_function`, `aws_lambda_event_source_mapping`, `aws_vpc`, `aws_subnet`, `aws_security_group`, `aws_key_pair`, and `aws_instance` create, refresh, update, and destroy against Twister. Lambda Terraform uses the rest-json API (`/2015-03-31/functions`, tags, configuration, and code). Twister Lambda v1 is container-image only, so set `package_type = "Image"` and `image_uri`. `aws_instance` still launches the Docker container mapped by the AMI catalog, so Docker must be available and `ami` must be a catalog `ImageId`. `aws_key_pair` imports `public_key` with `ImportKeyPair`. The AWS provider still waits through its SQS create/delete confirmation polls, so queue apply and destroy take longer than the SSM parameter even though Twister is immediately consistent.
 
 ### S3 (buckets on disk)
 
@@ -529,6 +569,7 @@ Same as **`go test ./...`**.
 - **STS:** **`GetCallerIdentity`** on the Query API (form body). The credential scope must be **`sts`**.
 - **Lambda:** subset of the Lambda rest-json and **`Lambda_20150331`** control/invoke API; **Docker** required on the host for invoke. Terraform **`aws_lambda_function`** and **`aws_lambda_event_source_mapping`** use Create/Get/Update/Delete, tags, versions, and concurrency. See **`docs/LAMBDA.md`** and **`internal/lambda`**.
 - **IAM:** Query API users and access keys (`CreateUser`, `GetUser`, `UpdateUser`, `DeleteUser`, `ListUserTags`, `TagUser`, `UntagUser`, `CreateAccessKey`, `ListAccessKeys`, `UpdateAccessKey`, `DeleteAccessKey`). Inactive keys stay in **`credentials.csv`** but are rejected by SigV4. The credential scope must be **`iam`**, not `secretsmanager` or `ssm`. Terraform **`aws_iam_user`** and **`aws_iam_access_key`** use these calls.
+- **EC2:** Query API VPC, subnet, security group, key pair, and instance lifecycle used by Terraform **`aws_vpc`**, **`aws_subnet`**, **`aws_security_group`**, **`aws_key_pair`**, and **`aws_instance`**. `RunInstances` still requires Docker and a catalog AMI. See § **EC2 emulation**.
 - SigV4 checks use the per-service name in the credential scope (e.g. **`secretsmanager`**, **`ssm`**, **`iam`**, **`lambda`**, **`sts`**, plus **`s3`**, **`sqs`** for the respective wire paths), optional **±15 minute** clock skew on `X-Amz-Date`, and support for **`UNSIGNED-PAYLOAD`**, **empty** `X-Amz-Content-Sha256` (hashed body), or a **hex** content SHA256, matching common AWS CLI / SDK behavior. For **JSON 1.1** services, the scope’s service name must **match** the normalized `X-Amz-Target` prefix.
 
 ### Troubleshooting: `UnrecognizedClientException` / “security token … is invalid”

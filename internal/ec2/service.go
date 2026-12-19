@@ -19,13 +19,13 @@ import (
 
 // ServiceConfig configures EC2 emulation.
 type ServiceConfig struct {
-	DataRoot        string
-	CatalogPath     string
-	PublicHost      string
-	DockerAddHost   string // e.g. host.docker.internal:host-gateway; empty or "none" omits --add-host (see dockerAddHostEntries)
+	DataRoot      string
+	CatalogPath   string
+	PublicHost    string
+	DockerAddHost string // e.g. host.docker.internal:host-gateway; empty or "none" omits --add-host (see dockerAddHostEntries)
 	// ContainerTwisterEndpoint is base URL for Twister reachable from inside docker run (AWS_ENDPOINT_URL). "none" = omit.
 	ContainerTwisterEndpoint string
-	ContainerExtraEnv      map[string]string // merged with AMI env, -e for instance containers
+	ContainerExtraEnv        map[string]string // merged with AMI env, -e for instance containers
 }
 
 // Service implements the EC2 Query API (form-encoded POST, XML responses).
@@ -128,24 +128,64 @@ func (s *Service) Handle(w http.ResponseWriter, r *http.Request, region string, 
 	switch action {
 	case "CreateKeyPair":
 		s.createKeyPair(w, q, region, rid)
+	case "ImportKeyPair":
+		s.importKeyPair(w, q, region, rid)
+	case "DescribeKeyPairs":
+		s.describeKeyPairs(w, q, region, rid)
+	case "DeleteKeyPair":
+		s.deleteKeyPair(w, q, region, rid)
 	case "CreateVpc":
 		s.createVPC(w, q, region, rid)
+	case "DeleteVpc":
+		s.deleteVPC(w, q, region, rid)
+	case "DescribeVpcAttribute":
+		s.describeVPCAttribute(w, q, region, rid)
+	case "ModifyVpcAttribute":
+		s.modifyVPCAttribute(w, q, region, rid)
 	case "CreateSubnet":
 		s.createSubnet(w, q, region, rid)
+	case "DeleteSubnet":
+		s.deleteSubnet(w, q, region, rid)
+	case "ModifySubnetAttribute":
+		s.modifySubnetAttribute(w, q, region, rid)
 	case "DescribeVpcs":
 		s.describeVPCs(w, q, region, rid)
 	case "DescribeSubnets":
 		s.describeSubnets(w, q, region, rid)
 	case "CreateSecurityGroup":
 		s.createSecurityGroup(w, q, region, rid)
+	case "DeleteSecurityGroup":
+		s.deleteSecurityGroup(w, q, region, rid)
 	case "AuthorizeSecurityGroupIngress":
 		s.authorizeSecurityGroupIngress(w, q, region, rid)
+	case "AuthorizeSecurityGroupEgress":
+		s.authorizeSecurityGroupEgress(w, q, region, rid)
+	case "RevokeSecurityGroupIngress":
+		s.revokeSecurityGroupIngress(w, q, region, rid)
+	case "RevokeSecurityGroupEgress":
+		s.revokeSecurityGroupEgress(w, q, region, rid)
 	case "DescribeSecurityGroups":
 		s.describeSecurityGroups(w, q, region, rid)
+	case "DescribeSecurityGroupRules":
+		s.describeSecurityGroupRules(w, q, region, rid)
 	case "RunInstances":
 		s.runInstances(w, r, q, region, rid)
 	case "DescribeInstances":
 		s.describeInstances(w, q, region, rid)
+	case "DescribeInstanceAttribute":
+		s.describeInstanceAttribute(w, q, region, rid)
+	case "DescribeInstanceTypes":
+		s.describeInstanceTypes(w, q, region, rid)
+	case "DescribeInstanceCreditSpecifications":
+		s.describeInstanceCreditSpecifications(w, q, region, rid)
+	case "DescribeNetworkInterfaces":
+		s.describeNetworkInterfaces(w, q, region, rid)
+	case "CreateTags":
+		s.createTags(w, q, region, rid)
+	case "DeleteTags":
+		s.deleteTags(w, q, region, rid)
+	case "DescribeTags":
+		s.describeTags(w, q, region, rid)
 	case "TerminateInstances":
 		s.terminateInstances(w, r, q, region, rid)
 	case "StopInstances":

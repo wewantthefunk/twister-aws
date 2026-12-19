@@ -43,12 +43,13 @@ func (s *Service) createKeyPair(w http.ResponseWriter, q url.Values, region, rid
 	pemOut := string(pem.EncodeToMemory(block))
 	kid := newResourceID("key-")
 
+	tags := parseTagSpecifications(q, "key-pair")
 	err = s.store.Update(func(st *diskState) error {
 		if _, ok := st.KeyPairs[key]; ok {
 			return errDupKeyPair
 		}
 		st.KeyPairs[key] = keyPairRec{
-			Region: region, Name: name, KeyPairID: kid, Fingerprint: fp,
+			Region: region, Name: name, KeyPairID: kid, Fingerprint: fp, KeyType: "rsa", Tags: tags,
 		}
 		return nil
 	})
@@ -79,11 +80,25 @@ type createVPCResponse struct {
 }
 
 type vpcXML struct {
-	VpcId         string `xml:"vpcId"`
-	State         string `xml:"state"`
-	CidrBlock     string `xml:"cidrBlock"`
-	IsDefault     bool   `xml:"isDefault"`
-	DhcpOptionsId string `xml:"dhcpOptionsId"`
+	VpcId           string    `xml:"vpcId"`
+	OwnerId         string    `xml:"ownerId"`
+	State           string    `xml:"state"`
+	CidrBlock       string    `xml:"cidrBlock"`
+	IsDefault       bool      `xml:"isDefault"`
+	DhcpOptionsId   string    `xml:"dhcpOptionsId"`
+	InstanceTenancy string    `xml:"instanceTenancy"`
+	TagSet          tagSetXML `xml:"tagSet,omitempty"`
+}
+
+func vpcToXML(v vpcRec) vpcXML {
+	tenancy := v.InstanceTenancy
+	if tenancy == "" {
+		tenancy = "default"
+	}
+	return vpcXML{
+		VpcId: v.ID, OwnerId: "000000000000", State: "available", CidrBlock: v.CidrBlock,
+		IsDefault: false, DhcpOptionsId: "default", InstanceTenancy: tenancy, TagSet: tagsToXML(v.Tags),
+	}
 }
 
 func (s *Service) createVPC(w http.ResponseWriter, q url.Values, region, rid string) {
@@ -91,17 +106,24 @@ func (s *Service) createVPC(w http.ResponseWriter, q url.Values, region, rid str
 	if cidr == "" {
 		cidr = "10.0.0.0/16"
 	}
+	tenancy := strings.TrimSpace(q.Get("InstanceTenancy"))
+	if tenancy == "" {
+		tenancy = "default"
+	}
 	id := newResourceID("vpc-")
+	rec := vpcRec{
+		ID: id, Region: region, CidrBlock: cidr, EnableDNSSupport: true, DNSConfigured: true,
+		InstanceTenancy: tenancy, Tags: parseTagSpecifications(q, "vpc"),
+	}
 	if err := s.store.Update(func(st *diskState) error {
-		st.VPCs[id] = vpcRec{ID: id, Region: region, CidrBlock: cidr}
+		st.VPCs[id] = rec
 		return nil
 	}); err != nil {
 		writeAPIError(w, http.StatusInternalServerError, "InternalError", err.Error(), rid)
 		return
 	}
 	writeXML(w, http.StatusOK, rid, createVPCResponse{
-		Xmlns: ec2XMLNS, RequestId: rid,
-		VPC: vpcXML{VpcId: id, State: "available", CidrBlock: cidr, IsDefault: false, DhcpOptionsId: "default"},
+		Xmlns: ec2XMLNS, RequestId: rid, VPC: vpcToXML(rec),
 	})
 }
 
@@ -113,11 +135,28 @@ type createSubnetResponse struct {
 }
 
 type subnetXML struct {
-	SubnetId         string `xml:"subnetId"`
-	VpcId            string `xml:"vpcId"`
-	CidrBlock        string `xml:"cidrBlock"`
-	AvailableIpCount int    `xml:"availableIpAddressCount"`
-	State            string `xml:"state"`
+	SubnetId            string    `xml:"subnetId"`
+	VpcId               string    `xml:"vpcId"`
+	OwnerId             string    `xml:"ownerId"`
+	CidrBlock           string    `xml:"cidrBlock"`
+	AvailableIpCount    int       `xml:"availableIpAddressCount"`
+	AvailabilityZone    string    `xml:"availabilityZone"`
+	DefaultForAz        bool      `xml:"defaultForAz"`
+	MapPublicIpOnLaunch bool      `xml:"mapPublicIpOnLaunch"`
+	State               string    `xml:"state"`
+	TagSet              tagSetXML `xml:"tagSet,omitempty"`
+}
+
+func subnetToXML(sb subnetRec) subnetXML {
+	az := sb.AvailabilityZone
+	if az == "" {
+		az = sb.Region + "a"
+	}
+	return subnetXML{
+		SubnetId: sb.ID, VpcId: sb.VpcID, OwnerId: "000000000000", CidrBlock: sb.CidrBlock,
+		AvailableIpCount: 251, AvailabilityZone: az, MapPublicIpOnLaunch: sb.MapPublicIPOnLaunch,
+		State: "available", TagSet: tagsToXML(sb.Tags),
+	}
 }
 
 func (s *Service) createSubnet(w http.ResponseWriter, q url.Values, region, rid string) {
@@ -133,22 +172,27 @@ func (s *Service) createSubnet(w http.ResponseWriter, q url.Values, region, rid 
 		writeAPIError(w, http.StatusBadRequest, "InvalidVpcID.NotFound", fmt.Sprintf("The vpc ID %q does not exist", vpcID), rid)
 		return
 	}
+	az := strings.TrimSpace(q.Get("AvailabilityZone"))
+	if az == "" {
+		az = region + "a"
+	}
 	sid := newResourceID("subnet-")
+	rec := subnetRec{
+		ID: sid, Region: region, VpcID: vpcID, CidrBlock: cidr, AvailabilityZone: az,
+		Tags: parseTagSpecifications(q, "subnet"),
+	}
 	if err := s.store.Update(func(st *diskState) error {
 		if _, vok := st.VPCs[vpcID]; !vok {
 			return fmt.Errorf("vpc gone")
 		}
-		st.Subnets[sid] = subnetRec{ID: sid, Region: region, VpcID: vpcID, CidrBlock: cidr}
+		st.Subnets[sid] = rec
 		return nil
 	}); err != nil {
 		writeAPIError(w, http.StatusInternalServerError, "InternalError", err.Error(), rid)
 		return
 	}
 	writeXML(w, http.StatusOK, rid, createSubnetResponse{
-		Xmlns: ec2XMLNS, RequestId: rid,
-		Subnet: subnetXML{
-			SubnetId: sid, VpcId: vpcID, CidrBlock: cidr, AvailableIpCount: 251, State: "available",
-		},
+		Xmlns: ec2XMLNS, RequestId: rid, Subnet: subnetToXML(rec),
 	})
 }
 
@@ -166,6 +210,15 @@ type vpcSetXML struct {
 func (s *Service) describeVPCs(w http.ResponseWriter, q url.Values, region, rid string) {
 	want := listIndexed(q, "VpcId")
 	st := s.store.Snapshot()
+	if len(want) > 0 {
+		for _, id := range want {
+			v, ok := st.VPCs[id]
+			if !ok || v.Region != region {
+				writeAPIError(w, http.StatusBadRequest, "InvalidVpcID.NotFound", fmt.Sprintf("The vpc ID %q does not exist", id), rid)
+				return
+			}
+		}
+	}
 	var items []vpcXML
 	for _, v := range st.VPCs {
 		if v.Region != region {
@@ -174,9 +227,7 @@ func (s *Service) describeVPCs(w http.ResponseWriter, q url.Values, region, rid 
 		if len(want) > 0 && !containsFold(want, v.ID) {
 			continue
 		}
-		items = append(items, vpcXML{
-			VpcId: v.ID, State: "available", CidrBlock: v.CidrBlock, IsDefault: false, DhcpOptionsId: "default",
-		})
+		items = append(items, vpcToXML(v))
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].VpcId < items[j].VpcId })
 	writeXML(w, http.StatusOK, rid, describeVPCsResponse{Xmlns: ec2XMLNS, RequestId: rid, VpcSet: vpcSetXML{Items: items}})
@@ -196,6 +247,15 @@ type subnetSetXML struct {
 func (s *Service) describeSubnets(w http.ResponseWriter, q url.Values, region, rid string) {
 	want := listIndexed(q, "SubnetId")
 	st := s.store.Snapshot()
+	if len(want) > 0 {
+		for _, id := range want {
+			sb, ok := st.Subnets[id]
+			if !ok || sb.Region != region {
+				writeAPIError(w, http.StatusBadRequest, "InvalidSubnetID.NotFound", fmt.Sprintf("The subnet ID %q does not exist", id), rid)
+				return
+			}
+		}
+	}
 	var items []subnetXML
 	for _, sb := range st.Subnets {
 		if sb.Region != region {
@@ -204,9 +264,7 @@ func (s *Service) describeSubnets(w http.ResponseWriter, q url.Values, region, r
 		if len(want) > 0 && !containsFold(want, sb.ID) {
 			continue
 		}
-		items = append(items, subnetXML{
-			SubnetId: sb.ID, VpcId: sb.VpcID, CidrBlock: sb.CidrBlock, AvailableIpCount: 251, State: "available",
-		})
+		items = append(items, subnetToXML(sb))
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].SubnetId < items[j].SubnetId })
 	writeXML(w, http.StatusOK, rid, describeSubnetsResponse{Xmlns: ec2XMLNS, RequestId: rid, SubnetSet: subnetSetXML{Items: items}})
@@ -243,7 +301,11 @@ func (s *Service) createSecurityGroup(w http.ResponseWriter, q url.Values, regio
 	sgid := newResourceID("sg-")
 	if err := s.store.Update(func(st *diskState) error {
 		st.SecurityGroups[sgid] = securityGroupRec{
-			ID: sgid, Region: region, VpcID: vpcID, Name: name, Description: desc, Ingress: nil,
+			ID: sgid, Region: region, VpcID: vpcID, Name: name, Description: desc,
+			Egress: []ingressRule{{
+				RuleID: newResourceID("sgr-"), Protocol: "-1", CidrIPv4: "0.0.0.0/0",
+			}},
+			Tags: parseTagSpecifications(q, "security-group"),
 		}
 		return nil
 	}); err != nil {
@@ -279,6 +341,11 @@ func (s *Service) authorizeSecurityGroupIngress(w http.ResponseWriter, q url.Val
 		if !ok || sg.Region != region {
 			return errNotFoundSG
 		}
+		for i := range rules {
+			if rules[i].RuleID == "" {
+				rules[i].RuleID = newResourceID("sgr-")
+			}
+		}
 		sg.Ingress = append(sg.Ingress, rules...)
 		st.SecurityGroups[sgid] = sg
 		return nil
@@ -306,11 +373,14 @@ type sgInfoSet struct {
 }
 
 type sgInfoXML struct {
-	GroupId       string       `xml:"groupId"`
-	GroupName     string       `xml:"groupName"`
-	VpcId         string       `xml:"vpcId"`
-	Description   string       `xml:"groupDescription"`
-	IpPermissions ipPermSetXML `xml:"ipPermissions"`
+	OwnerId             string       `xml:"ownerId"`
+	GroupId             string       `xml:"groupId"`
+	GroupName           string       `xml:"groupName"`
+	VpcId               string       `xml:"vpcId"`
+	Description         string       `xml:"groupDescription"`
+	IpPermissions       ipPermSetXML `xml:"ipPermissions"`
+	IpPermissionsEgress ipPermSetXML `xml:"ipPermissionsEgress"`
+	TagSet              tagSetXML    `xml:"tagSet,omitempty"`
 }
 
 type ipPermSetXML struct {
@@ -318,10 +388,12 @@ type ipPermSetXML struct {
 }
 
 type ipPermXML struct {
-	IpProtocol string     `xml:"ipProtocol"`
-	FromPort   int        `xml:"fromPort"`
-	ToPort     int        `xml:"toPort"`
-	IpRanges   ipRangeSet `xml:"ipRanges"`
+	IpProtocol string         `xml:"ipProtocol"`
+	FromPort   int            `xml:"fromPort"`
+	ToPort     int            `xml:"toPort"`
+	IpRanges   ipRangeSet     `xml:"ipRanges"`
+	Ipv6Ranges ipv6RangeSet   `xml:"ipv6Ranges,omitempty"`
+	Groups     userIDGroupSet `xml:"groups,omitempty"`
 }
 
 type ipRangeSet struct {
@@ -332,9 +404,68 @@ type ipRangeXML struct {
 	CidrIp string `xml:"cidrIp"`
 }
 
+type ipv6RangeSet struct {
+	Items []ipv6RangeXML `xml:"item"`
+}
+
+type ipv6RangeXML struct {
+	CidrIpv6 string `xml:"cidrIpv6"`
+}
+
+type userIDGroupSet struct {
+	Items []userIDGroupXML `xml:"item"`
+}
+
+type userIDGroupXML struct {
+	GroupId string `xml:"groupId"`
+	UserId  string `xml:"userId"`
+}
+
+func rulesToIPPerms(rules []ingressRule) []ipPermXML {
+	type key struct {
+		proto    string
+		from, to int
+	}
+	order := []key{}
+	grouped := map[key]*ipPermXML{}
+	for _, r := range rules {
+		k := key{r.Protocol, r.FromPort, r.ToPort}
+		p, ok := grouped[k]
+		if !ok {
+			p = &ipPermXML{IpProtocol: r.Protocol, FromPort: r.FromPort, ToPort: r.ToPort}
+			grouped[k] = p
+			order = append(order, k)
+		}
+		if r.CidrIPv4 != "" {
+			p.IpRanges.Items = append(p.IpRanges.Items, ipRangeXML{CidrIp: r.CidrIPv4})
+		}
+		if r.CidrIPv6 != "" {
+			p.Ipv6Ranges.Items = append(p.Ipv6Ranges.Items, ipv6RangeXML{CidrIpv6: r.CidrIPv6})
+		}
+		if r.SourceGroupID != "" {
+			p.Groups.Items = append(p.Groups.Items, userIDGroupXML{GroupId: r.SourceGroupID, UserId: "000000000000"})
+		}
+	}
+	out := make([]ipPermXML, 0, len(order))
+	for _, k := range order {
+		out = append(out, *grouped[k])
+	}
+	return out
+}
+
 func (s *Service) describeSecurityGroups(w http.ResponseWriter, q url.Values, region, rid string) {
 	want := listIndexed(q, "GroupId")
 	st := s.store.Snapshot()
+	if len(want) > 0 {
+		for _, id := range want {
+			sg, ok := st.SecurityGroups[id]
+			if !ok || sg.Region != region {
+				writeAPIError(w, http.StatusBadRequest, "InvalidGroup.NotFound", fmt.Sprintf("The security group %q does not exist", id), rid)
+				return
+			}
+		}
+	}
+	filters := parseFilters(q)
 	var items []sgInfoXML
 	for _, sg := range st.SecurityGroups {
 		if sg.Region != region {
@@ -343,16 +474,14 @@ func (s *Service) describeSecurityGroups(w http.ResponseWriter, q url.Values, re
 		if len(want) > 0 && !containsFold(want, sg.ID) {
 			continue
 		}
-		var permItems []ipPermXML
-		for _, r := range sg.Ingress {
-			permItems = append(permItems, ipPermXML{
-				IpProtocol: r.Protocol, FromPort: r.FromPort, ToPort: r.ToPort,
-				IpRanges: ipRangeSet{Items: []ipRangeXML{{CidrIp: r.CidrIPv4}}},
-			})
+		if !securityGroupMatchesFilters(sg, filters) {
+			continue
 		}
 		items = append(items, sgInfoXML{
-			GroupId: sg.ID, GroupName: sg.Name, VpcId: sg.VpcID, Description: sg.Description,
-			IpPermissions: ipPermSetXML{Items: permItems},
+			OwnerId: "000000000000", GroupId: sg.ID, GroupName: sg.Name, VpcId: sg.VpcID, Description: sg.Description,
+			IpPermissions:       ipPermSetXML{Items: rulesToIPPerms(sg.Ingress)},
+			IpPermissionsEgress: ipPermSetXML{Items: rulesToIPPerms(sg.Egress)},
+			TagSet:              tagsToXML(sg.Tags),
 		})
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].GroupId < items[j].GroupId })
@@ -495,7 +624,7 @@ func (s *Service) runInstances(w http.ResponseWriter, r *http.Request, q url.Val
 		}
 	}
 
-	tags := parseTagSpecifications(q)
+	tags := parseTagSpecifications(q, "instance")
 	iid := newResourceID("i-")
 	cname := "twister-ec2-" + strings.ReplaceAll(iid, ":", "-")
 	ports := tcpDockerPortPublish(st, region, sgIDs)
@@ -513,21 +642,40 @@ func (s *Service) runInstances(w http.ResponseWriter, r *http.Request, q url.Val
 		return
 	}
 
+	instType := strings.TrimSpace(q.Get("InstanceType"))
+	if instType == "" {
+		instType = "t3.micro"
+	}
+	userData := strings.TrimSpace(q.Get("UserData"))
+	shutdown := strings.TrimSpace(q.Get("InstanceInitiatedShutdownBehavior"))
+	if shutdown == "" {
+		shutdown = "stop"
+	}
+	disableTerm, _ := parseBoolAttr(q, "DisableApiTermination")
+	disableStop, _ := parseBoolAttr(q, "DisableApiStop")
 	inst := instanceRec{
-		ID:               iid,
-		Region:           region,
-		AMI:              imageID,
-		SubnetID:         subnetID,
-		SecurityGroupIDs: append([]string(nil), sgIDs...),
-		State:            "running",
-		PrivateIPAddress: privateIP,
-		PublicIPAddress:  publicIP,
-		DockerImage:      ami.DockerImage,
-		DockerEntrypoint: strings.TrimSpace(ami.Entrypoint),
-		DockerCommand:    slices.Clone(ami.Command),
-		ContainerName:    cname,
-		User:             ami.DefaultUser,
-		Tags:             mapsClone(tags),
+		ID:                    iid,
+		Region:                region,
+		AMI:                   imageID,
+		InstanceType:          instType,
+		KeyName:               keyName,
+		VpcID:                 vpcID,
+		SubnetID:              subnetID,
+		SecurityGroupIDs:      append([]string(nil), sgIDs...),
+		State:                 "running",
+		PrivateIPAddress:      privateIP,
+		PublicIPAddress:       publicIP,
+		DockerImage:           ami.DockerImage,
+		DockerEntrypoint:      strings.TrimSpace(ami.Entrypoint),
+		DockerCommand:         slices.Clone(ami.Command),
+		ContainerName:         cname,
+		User:                  ami.DefaultUser,
+		UserData:              userData,
+		DisableAPITermination: disableTerm,
+		DisableAPIStop:        disableStop,
+		ShutdownBehavior:      shutdown,
+		LaunchTime:            time.Now().UTC().Format(time.RFC3339),
+		Tags:                  mapsClone(tags),
 	}
 	if err := s.store.Update(func(st *diskState) error {
 		st.Instances[iid] = inst
@@ -568,12 +716,33 @@ type instancesSetXML struct {
 type instanceItemXML struct {
 	InstanceId       string           `xml:"instanceId"`
 	ImageId          string           `xml:"imageId"`
+	InstanceType     string           `xml:"instanceType"`
+	KeyName          string           `xml:"keyName,omitempty"`
+	VpcId            string           `xml:"vpcId"`
 	SubnetId         string           `xml:"subnetId"`
+	Architecture     string           `xml:"architecture"`
+	RootDeviceType   string           `xml:"rootDeviceType"`
+	Virtualization   string           `xml:"virtualizationType"`
+	Hypervisor       string           `xml:"hypervisor"`
+	EnaSupport       bool             `xml:"enaSupport"`
+	SourceDestCheck  bool             `xml:"sourceDestCheck"`
+	LaunchTime       string           `xml:"launchTime,omitempty"`
+	Placement        placementXML     `xml:"placement"`
+	Monitoring       monitoringXML    `xml:"monitoring"`
 	InstanceState    instanceStateXML `xml:"instanceState"`
 	PrivateIpAddress string           `xml:"privateIpAddress"`
 	PublicIpAddress  string           `xml:"publicIpAddress,omitempty"`
 	SecurityGroups   instSGSetXML     `xml:"groupSet"`
 	TagSet           tagSetXML        `xml:"tagSet,omitempty"`
+}
+
+type placementXML struct {
+	AvailabilityZone string `xml:"availabilityZone"`
+	Tenancy          string `xml:"tenancy"`
+}
+
+type monitoringXML struct {
+	State string `xml:"state"`
 }
 
 type instSGSetXML struct {
@@ -615,10 +784,36 @@ func buildInstanceItemList(insts []instanceRec, st diskState) []instanceItemXML 
 			tagItems = append(tagItems, tagItemXML{Key: k, Value: v})
 		}
 		sort.Slice(tagItems, func(i, j int) bool { return tagItems[i].Key < tagItems[j].Key })
+		instType := in.InstanceType
+		if instType == "" {
+			instType = "t3.micro"
+		}
+		vpcID := in.VpcID
+		az := in.Region + "a"
+		if sub, ok := st.Subnets[in.SubnetID]; ok {
+			if vpcID == "" {
+				vpcID = sub.VpcID
+			}
+			if sub.AvailabilityZone != "" {
+				az = sub.AvailabilityZone
+			}
+		}
 		items = append(items, instanceItemXML{
 			InstanceId:       in.ID,
 			ImageId:          in.AMI,
+			InstanceType:     instType,
+			KeyName:          in.KeyName,
+			VpcId:            vpcID,
 			SubnetId:         in.SubnetID,
+			Architecture:     "x86_64",
+			RootDeviceType:   "instance-store",
+			Virtualization:   "hvm",
+			Hypervisor:       "xen",
+			EnaSupport:       true,
+			SourceDestCheck:  true,
+			LaunchTime:       in.LaunchTime,
+			Placement:        placementXML{AvailabilityZone: az, Tenancy: "default"},
+			Monitoring:       monitoringXML{State: "disabled"},
 			InstanceState:    instanceStateXML{Code: stateCode(in.State), Name: in.State},
 			PrivateIpAddress: in.PrivateIPAddress,
 			PublicIpAddress:  in.PublicIPAddress,
@@ -741,6 +936,10 @@ func (s *Service) describeInstances(w http.ResponseWriter, q url.Values, region,
 			if _, ok := want[strings.ToLower(in.ID)]; ok {
 				narrowed = append(narrowed, in)
 			}
+		}
+		if len(narrowed) != len(want) {
+			writeAPIError(w, http.StatusBadRequest, "InvalidInstanceID.NotFound", "The instance ID does not exist", rid)
+			return
 		}
 		candidates = narrowed
 	}
