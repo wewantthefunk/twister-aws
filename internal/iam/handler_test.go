@@ -130,7 +130,7 @@ func TestHandle_UnsupportedAction(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := New(prov)
-	body := []byte("Action=ListUsers&Version=2010-05-08")
+	body := []byte("Action=ListRoles&Version=2010-05-08")
 	rr := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(string(body)))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -254,5 +254,114 @@ func TestHandle_IAMUserAndAccessKeyLifecycle(t *testing.T) {
 	rr = iamCall(t, svc, "Action=GetUser&Version=2010-05-08&UserName=tf-user")
 	if rr.Code != http.StatusNotFound || !strings.Contains(rr.Body.String(), "NoSuchEntity") {
 		t.Fatalf("missing user: %d %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestHandle_ListUsers(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "credentials.csv")
+	if err := os.WriteFile(p, []byte("access_key_id,secret_access_key\ntest,testsecret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prov, err := credentials.FromFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := New(prov)
+
+	for _, body := range []string{
+		"Action=CreateUser&Version=2010-05-08&UserName=alice&Path=/eng/&Tags.member.1.Key=owner&Tags.member.1.Value=lab",
+		"Action=CreateUser&Version=2010-05-08&UserName=bob&Path=/ops/",
+		"Action=CreateUser&Version=2010-05-08&UserName=carol&Path=/eng/apps/",
+	} {
+		rr := iamCall(t, svc, body)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("create: %d %s", rr.Code, rr.Body.String())
+		}
+	}
+
+	rr := iamCall(t, svc, "Action=ListUsers&Version=2010-05-08")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("list: %d %s", rr.Code, rr.Body.String())
+	}
+	var listed struct {
+		Result struct {
+			Users []struct {
+				UserName string `xml:"UserName"`
+				Path     string `xml:"Path"`
+				Arn      string `xml:"Arn"`
+			} `xml:"Users>member"`
+			IsTruncated bool   `xml:"IsTruncated"`
+			Marker      string `xml:"Marker"`
+		} `xml:"ListUsersResult"`
+	}
+	if err := xml.Unmarshal(rr.Body.Bytes(), &listed); err != nil {
+		t.Fatalf("xml: %v", err)
+	}
+	if listed.Result.IsTruncated || listed.Result.Marker != "" {
+		t.Fatalf("unexpected truncation: %+v", listed.Result)
+	}
+	got := make([]string, 0, len(listed.Result.Users))
+	for _, u := range listed.Result.Users {
+		got = append(got, u.UserName)
+	}
+	want := []string{"alice", "bob", "carol", "default"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("users %v want %v", got, want)
+	}
+	if strings.Contains(rr.Body.String(), "<Tags>") {
+		t.Fatalf("list users must omit tags: %s", rr.Body.String())
+	}
+
+	rr = iamCall(t, svc, "Action=ListUsers&Version=2010-05-08&PathPrefix=/eng/")
+	listed.Result.Users = nil
+	if err := xml.Unmarshal(rr.Body.Bytes(), &listed); err != nil {
+		t.Fatalf("prefix xml: %v", err)
+	}
+	got = got[:0]
+	for _, u := range listed.Result.Users {
+		got = append(got, u.UserName)
+		if u.Path != "/eng/" && u.Path != "/eng/apps/" {
+			t.Fatalf("unexpected path %s", u.Path)
+		}
+	}
+	if strings.Join(got, ",") != "alice,carol" {
+		t.Fatalf("prefix users %v", got)
+	}
+
+	rr = iamCall(t, svc, "Action=ListUsers&Version=2010-05-08&MaxItems=2")
+	listed.Result.Users = nil
+	if err := xml.Unmarshal(rr.Body.Bytes(), &listed); err != nil {
+		t.Fatalf("page xml: %v", err)
+	}
+	if !listed.Result.IsTruncated || listed.Result.Marker != "bob" || len(listed.Result.Users) != 2 {
+		t.Fatalf("page 1: %+v", listed.Result)
+	}
+	if listed.Result.Users[0].UserName != "alice" || listed.Result.Users[1].UserName != "bob" {
+		t.Fatalf("page 1 users: %+v", listed.Result.Users)
+	}
+
+	marker := listed.Result.Marker
+	rr = iamCall(t, svc, "Action=ListUsers&Version=2010-05-08&MaxItems=2&Marker="+marker)
+	listed.Result.Users = nil
+	listed.Result.Marker = ""
+	listed.Result.IsTruncated = false
+	if err := xml.Unmarshal(rr.Body.Bytes(), &listed); err != nil {
+		t.Fatalf("page 2 xml: %v", err)
+	}
+	if listed.Result.IsTruncated || len(listed.Result.Users) != 2 {
+		t.Fatalf("page 2: %+v", listed.Result)
+	}
+	if listed.Result.Users[0].UserName != "carol" || listed.Result.Users[1].UserName != "default" {
+		t.Fatalf("page 2 users: %+v", listed.Result.Users)
+	}
+
+	rr = iamCall(t, svc, "Action=ListUsers&Version=2010-05-08&MaxItems=0")
+	if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "ValidationError") {
+		t.Fatalf("bad max items: %d %s", rr.Code, rr.Body.String())
+	}
+	rr = iamCall(t, svc, "Action=ListUsers&Version=2010-05-08&PathPrefix=eng")
+	if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "ValidationError") {
+		t.Fatalf("bad path prefix: %d %s", rr.Code, rr.Body.String())
 	}
 }

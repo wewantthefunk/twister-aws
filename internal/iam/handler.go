@@ -89,6 +89,8 @@ func (s *Service) Handle(w http.ResponseWriter, r *http.Request, body []byte, re
 		s.getAccessKeyLastUsed(w, q, requestID)
 	case "CreateUser":
 		s.createUser(w, q, requestID)
+	case "ListUsers":
+		s.listUsers(w, q, requestID)
 	case "GetUser":
 		s.getUser(w, r, q, requestID)
 	case "DeleteUser":
@@ -288,6 +290,68 @@ func (s *Service) createUser(w http.ResponseWriter, q url.Values, requestID stri
 	writeXML(w, createUserResponse{
 		Xmlns:            xmlNS,
 		Result:           userResult{User: userXMLFrom(u)},
+		ResponseMetadata: responseMetadata{RequestId: requestID},
+	}, requestID)
+}
+
+func (s *Service) listUsers(w http.ResponseWriter, q url.Values, requestID string) {
+	prefix := strings.TrimSpace(q.Get("PathPrefix"))
+	if prefix == "" {
+		prefix = defaultPath
+	}
+	if !validPathPrefix(prefix) {
+		writeXMLError(w, http.StatusBadRequest, "ValidationError", "The specified value for PathPrefix is invalid.", requestID)
+		return
+	}
+	maxItems := 100
+	if raw := strings.TrimSpace(q.Get("MaxItems")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 1000 {
+			writeXMLError(w, http.StatusBadRequest, "ValidationError", "MaxItems must be between 1 and 1000.", requestID)
+			return
+		}
+		maxItems = n
+	}
+	marker := strings.TrimSpace(q.Get("Marker"))
+
+	users := s.store.listUsers()
+	filtered := make([]userRecord, 0, len(users))
+	for _, u := range users {
+		if !strings.HasPrefix(u.Path, prefix) {
+			continue
+		}
+		if marker != "" && u.Name <= marker {
+			continue
+		}
+		filtered = append(filtered, u)
+	}
+
+	truncated := false
+	nextMarker := ""
+	if len(filtered) > maxItems {
+		truncated = true
+		filtered = filtered[:maxItems]
+		nextMarker = filtered[len(filtered)-1].Name
+	}
+
+	members := make([]listUserXML, 0, len(filtered))
+	for i := range filtered {
+		u := userXMLFrom(&filtered[i])
+		members = append(members, listUserXML{
+			Path:       u.Path,
+			UserName:   u.UserName,
+			UserId:     u.UserId,
+			Arn:        u.Arn,
+			CreateDate: u.CreateDate,
+		})
+	}
+	writeXML(w, listUsersResponse{
+		Xmlns: xmlNS,
+		Result: listUsersResult{
+			Users:       members,
+			IsTruncated: truncated,
+			Marker:      nextMarker,
+		},
 		ResponseMetadata: responseMetadata{RequestId: requestID},
 	}, requestID)
 }
@@ -576,6 +640,27 @@ type getUserResponse struct {
 	Xmlns            string           `xml:"xmlns,attr"`
 	Result           userResult       `xml:"GetUserResult"`
 	ResponseMetadata responseMetadata `xml:"ResponseMetadata"`
+}
+
+type listUsersResponse struct {
+	XMLName          xml.Name         `xml:"ListUsersResponse"`
+	Xmlns            string           `xml:"xmlns,attr"`
+	Result           listUsersResult  `xml:"ListUsersResult"`
+	ResponseMetadata responseMetadata `xml:"ResponseMetadata"`
+}
+
+type listUsersResult struct {
+	Users       []listUserXML `xml:"Users>member"`
+	IsTruncated bool          `xml:"IsTruncated"`
+	Marker      string        `xml:"Marker,omitempty"`
+}
+
+type listUserXML struct {
+	Path       string    `xml:"Path"`
+	UserName   string    `xml:"UserName"`
+	UserId     string    `xml:"UserId"`
+	Arn        string    `xml:"Arn"`
+	CreateDate time.Time `xml:"CreateDate"`
 }
 
 type userResult struct {
