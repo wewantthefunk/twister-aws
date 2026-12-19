@@ -209,6 +209,19 @@ func validPath(path string) bool {
 	return strings.HasPrefix(path, "/") && strings.HasSuffix(path, "/") && len(path) <= 512
 }
 
+func validPathPrefix(prefix string) bool {
+	if prefix == "" || len(prefix) > 512 || prefix[0] != '/' {
+		return false
+	}
+	for i := 1; i < len(prefix); i++ {
+		c := prefix[i]
+		if c < 0x21 || c > 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
 var (
 	errNoSuchEntity        = errors.New("NoSuchEntity")
 	errEntityAlreadyExists = errors.New("EntityAlreadyExists")
@@ -240,6 +253,19 @@ func (st *store) createUser(name, path string, tags map[string]string) (*userRec
 	}
 	cp := *u
 	return &cp, nil
+}
+
+func (st *store) listUsers() []userRecord {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	out := make([]userRecord, 0, len(st.users))
+	for _, u := range st.users {
+		cp := *u
+		cp.Tags = cloneTags(u.Tags)
+		out = append(out, cp)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
 }
 
 func (st *store) getUser(name string) (*userRecord, error) {
