@@ -8,7 +8,8 @@ import (
 )
 
 // Manager maps S3 buckets to subdirectories of Root, one level per region:
-//   Root/{region}/{bucket}/
+//
+//	Root/{region}/{bucket}/
 type Manager struct {
 	Root string
 	// Events, if set, receives S3 event JSON when bucket notifications (ObjectCreated) match.
@@ -90,6 +91,33 @@ func (m *Manager) DeleteBucket(region, name string) error {
 	np, err := m.notificationFilePath(region, name)
 	if err == nil {
 		_ = os.Remove(np)
+	}
+	if tp, terr := m.tagFilePath(region, name); terr == nil {
+		_ = os.Remove(tp)
+	}
+	return nil
+}
+
+// BucketExists reports whether the bucket directory exists in the signing region.
+func (m *Manager) BucketExists(region, name string) error {
+	if !IsValidRegionSegment(NormalizeRegion(region)) {
+		return ErrInvalidRegion
+	}
+	if !IsValidBucketName(name) {
+		return ErrInvalidBucketName
+	}
+	if m == nil || m.Root == "" {
+		return errors.New("s3: empty root")
+	}
+	fi, err := os.Stat(m.BucketPath(region, name))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return ErrNoSuchBucket
+		}
+		return err
+	}
+	if !fi.IsDir() {
+		return ErrNoSuchBucket
 	}
 	return nil
 }

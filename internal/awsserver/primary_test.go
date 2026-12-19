@@ -1,6 +1,39 @@
 package awsserver
 
-import "testing"
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/christian/twister/internal/credentials"
+	"github.com/christian/twister/internal/s3buckets"
+)
+
+type stubLambdaREST struct{}
+
+func (stubLambdaREST) HandleREST(http.ResponseWriter, *http.Request, string, []byte) {}
+
+func TestPrimaryHandlerLambdaRESTNotFoundWithoutAuth(t *testing.T) {
+	h := &PrimaryHandler{
+		Provider: credentials.NewProvider(map[string]string{"ak": "sk"}),
+		S3:       s3buckets.NewManager(t.TempDir()),
+		API:      http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
+		Lambda:   stubLambdaREST{},
+	}
+	req := httptest.NewRequest(http.MethodPost, "/2015-03-31/functions", strings.NewReader(`{}`))
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code == http.StatusNotFound {
+		t.Fatalf("lambda REST POST was not routed: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("want 403 without SigV4, got %d %s", rr.Code, rr.Body.String())
+	}
+	if strings.Contains(rr.Body.String(), "<Error>") {
+		t.Fatalf("lambda path was handled as S3: %s", rr.Body.String())
+	}
+}
 
 func TestIsS3RESTPath(t *testing.T) {
 	if isS3RESTPath("/health") || isS3RESTPath("/refresh") {

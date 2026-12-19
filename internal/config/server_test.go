@@ -12,7 +12,7 @@ func TestLoad_fileMissing_usesDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c != Default {
+	if c.ListenAddress != Default.ListenAddress || c.SecretsCSV != Default.SecretsCSV {
 		t.Fatalf("got %#v", c)
 	}
 }
@@ -119,5 +119,22 @@ func TestJoinDot(t *testing.T) {
 	}
 	if got := JoinDot("/tmp/x"); got != "/tmp/x" {
 		t.Fatalf("abs got %q", got)
+	}
+}
+
+func TestListenPort(t *testing.T) {
+	tests := []struct {
+		addr, want string
+	}{
+		{":8080", "8080"},
+		{"0.0.0.0:9000", "9000"},
+		{"[::1]:443", "443"},
+		{"", "8080"},
+		{":", "8080"},
+	}
+	for _, tc := range tests {
+		if got := ListenPort(tc.addr); got != tc.want {
+			t.Fatalf("ListenPort(%q) = %q, want %q", tc.addr, got, tc.want)
+		}
 	}
 }

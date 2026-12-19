@@ -1,6 +1,6 @@
 # Twister
 
-**Twister** is a single HTTP service that aims to be a **drop-in replacement for AWS APIs** at the wire level: point the AWS SDK or CLI at Twister with `--endpoint-url` and the same `X-Amz-Target` / JSON 1.1 / SigV4 contracts (and **S3**–style **REST** for buckets). Implemented surfaces include **Secrets Manager**, **SSM Parameter Store**, path-style **S3 bucket** create/delete, **SQS** (query / JSON to `POST /`), a **Lambda**-compatible **control and invoke** API (Docker-backed; see **`docs/LAMBDA.md`**), a minimal **EC2** Query API (XML, Docker-backed `run-instances`; see § **EC2 emulation** below), and optional **S3 → SQS** event notifications. Each S3 bucket is a **folder** under a configurable root, e.g. `buckets/` inside your mounted data volume in Docker.
+**Twister** is a single HTTP service that aims to be a **drop-in replacement for AWS APIs** at the wire level: point the AWS SDK or CLI at Twister with `--endpoint-url` and the same `X-Amz-Target` / JSON 1.1 / SigV4 contracts (and **S3**–style **REST** for buckets). Implemented surfaces include **Secrets Manager**, **SSM Parameter Store**, path-style **S3 bucket** create/delete, **SQS** (query / JSON to `POST /`), **STS** `GetCallerIdentity`, a **Lambda**-compatible **control and invoke** API (Docker-backed; see **`docs/LAMBDA.md`**), a minimal **EC2** Query API (XML, Docker-backed `run-instances`; see § **EC2 emulation** below), and optional **S3 → SQS** event notifications. Each S3 bucket is a **folder** under a configurable root, e.g. `buckets/` inside your mounted data volume in Docker.
 
 ## Layout
 
@@ -12,18 +12,19 @@ Run commands from the **repository root** so relative paths resolve.
 | `.agents/AI_CODING_GUIDE.md` | **Contributor & AI assistant guide** — project purpose, patterns, tests, when to update this README |
 | `docs/LAMBDA.md` | **Lambda** feature: Docker requirement, `lambdaDataPath` / **`TWISTER_LAMBDA_DATA_PATH`**, `aws lambda` CLI, SQS → Lambda (dequeue trigger) |
 | `cmd/twister/` | `main` — compose config, credentials, `awsserver` routes, and listen |
-| `internal/awsserver/` | **SigV4**; `PrimaryHandler` routes **S3** `GET`/`HEAD`/`PUT`/`DELETE` on `/bucket/...`, then `POST /` to JSON **1.1**, **IAM/EC2/SQS** form APIs, or **Lambda** |
+| `internal/awsserver/` | **SigV4**; `PrimaryHandler` routes **S3** `GET`/`HEAD`/`PUT`/`DELETE` on `/bucket/...`, S3 Control tagging on `/v20180820/...`, **Lambda** rest-json paths, then `POST /` to JSON **1.1**, **IAM/EC2/SQS** form APIs, or **Lambda** |
 | `internal/s3buckets/` | **S3** bucket operations as directories under **`s3DataPath`** (default **`buckets`**) |
 | `internal/sqs/` | **SQS** queue files under **`sqsDataPath`** (default **`sqs`**) and optional post-dequeue hook to **`internal/lambda`** |
-| `internal/lambda/` | **Lambda** JSON 1.1 API subset (`lambda` / **`Lambda_20150331`**) — registry on disk, **Docker** `run` per invoke |
+| `internal/lambda/` | **Lambda** rest-json and JSON 1.1 API subset (`lambda` / **`Lambda_20150331`**) — registry on disk, **Docker** `run` per invoke |
 | `internal/ec2/` | **EC2** Query API subset (SigV4 scope **`ec2`**, form POST, XML) — VPC/subnet/SG/keypair state on disk; **`RunInstances`** uses **Docker** + **`ec2-ami-catalog.json`** |
-| `internal/iam/` | **IAM** Query API subset (`CreateAccessKey` → XML), persists to **`credentials.csv`** |
+| `internal/iam/` | **IAM** Query API subset (users, access keys, tags → XML); keys persist to **`credentials.csv`**, user metadata to **`iam.json`** |
+| `internal/sts/` | **STS** Query API subset (`GetCallerIdentity` → XML) for CLI / Terraform provider bootstrap |
 | `internal/credentials/` | CSV allowlist + **`Provider`** (`VerifyRequest` / SigV4, `AddAccessKeyAndPersist`) |
 | `internal/sigv4/` | SigV4 crypto (used by `credentials`) |
 | `internal/secretstore/` | In-memory **secret values**; loads **`secrets.csv`** (and optional `secrets.json`) at startup |
-| `internal/secretsmanager/` | **AWS Secrets Manager** API operations |
+| `internal/secretsmanager/` | **AWS Secrets Manager** API (`GetSecretValue`, `CreateSecret`, `DescribeSecret`, `PutSecretValue`, `UpdateSecret`, `DeleteSecret`, tags and resource policy) |
 | `internal/paramstore/` | In-memory **SSM parameters**; loads **`parameters.csv`** (and optional `parameters.json`) at startup |
-| `internal/ssm/` | **AWS SSM** Parameter Store–style API (`GetParameter`, `PutParameter`) |
+| `internal/ssm/` | **AWS SSM** Parameter Store–style API (`GetParameter`, `PutParameter`, `DeleteParameter`, `DescribeParameters`, parameter tags) |
 | `test/test-aws-cli.sh` | Smoke test (waits for Twister; AWS CLI **Secrets Manager** + **SSM**) |
 | `test/test-lambda-cli.sh` | Lambda smoke: **`docker build`** ( **`test/Dockerfile.lambda-smoke`** ), `aws lambda create-function` + `invoke` + delete |
 | `test/get_secret_boto3.py` | **Python + boto3** example: `get-secret-value` to stdout |
@@ -39,15 +40,16 @@ Run commands from the **repository root** so relative paths resolve.
 
 **Flow:** SigV4 is verified for every protected call. Path-style **`s3`** requests (`GET`/`HEAD`/`PUT`/`DELETE` under `/{bucket}/...`) go to **`internal/s3buckets`** (see `PrimaryHandler`). All other **JSON 1.1** traffic uses `POST /` and `awsserver.Router`. The **signing service** in the credential scope selects the product:
 
-- **`iam`** (used by the AWS CLI for `aws iam …`) — **form-encoded** body (`Action=…`), **not** `X-Amz-Target`. Today **`CreateAccessKey`** is supported; the new key pair is appended and **`credentials.csv`** is rewritten.
+- **`iam`** (used by the AWS CLI for `aws iam …`) — **form-encoded** body (`Action=…`), **not** `X-Amz-Target`. Users and access keys are supported (`CreateUser`, `GetUser`, `DeleteUser`, tags, `CreateAccessKey`, `ListAccessKeys`, `UpdateAccessKey`, `DeleteAccessKey`). New key pairs are appended to **`credentials.csv`**; user metadata lives in **`iam.json`** next to that file.
 - **`secretsmanager`** — **`application/x-amz-json-1.1`**, **`X-Amz-Target`** (e.g. `secretsmanager.GetSecretValue` → `GetSecretValue`) → `internal/secretsmanager`.
 - **`ssm`** — same JSON 1.1 + **`X-Amz-Target`**. The AWS CLI sends targets like **`AmazonSSM.GetParameter`** while the SigV4 scope uses **`ssm`**; Twister treats those as the same product. Handling lives in `internal/ssm`.
-- **`s3`** — **REST** (not `X-Amz-Target`): e.g. **`PUT /bucket-name`** to create, **`DELETE /bucket-name`** to remove an empty bucket, with SigV4 scope **`s3`**, matching **`aws s3 mb` / `aws s3 rb`**.
-- **`sqs`** — SQS is **not** the same `POST` + `X-Amz-Target` path as JSON 1.1 secrets/ssm: the router branches on credential scope **`sqs`** to **`internal/sqs`** (form or JSON 1.0, depending on the client).
-- **`lambda`** — **JSON 1.1** + `X-Amz-Target` prefix **`Lambda_20150331`** (SigV4 scope must be **`lambda`**), implemented in **`internal/lambda`**. See **`docs/LAMBDA.md`**.
+- **`s3`** — **REST** (not `X-Amz-Target`): e.g. **`PUT /bucket-name`** to create, **`HEAD /bucket-name`**, **`GET /bucket-name?location`**, bucket tagging, and **`DELETE /bucket-name`** to remove an empty bucket, with SigV4 scope **`s3`**, matching **`aws s3 mb` / `aws s3 rb`**. Terraform `aws_s3_bucket` also uses S3 Control tagging under **`/v20180820/tags/{arn}`** (scope **`s3`** or **`s3-control`**).
+- **`sqs`** — SQS is **not** the same `POST` + `X-Amz-Target` path as JSON 1.1 secrets/ssm: the router branches on credential scope **`sqs`** to **`internal/sqs`** (form or JSON 1.0, depending on the client). Supported operations include **`CreateQueue`**, **`GetQueueUrl`**, **`ListQueues`**, **`GetQueueAttributes`**, **`SetQueueAttributes`**, **`DeleteQueue`**, **`ListQueueTags`**, **`TagQueue`**, **`UntagQueue`**, plus send/receive/delete/purge.
+- **`sts`** — **STS** is the same **form-encoded** Query path as IAM (`Action=GetCallerIdentity`, Version **`2011-06-15`**). Twister returns account **`000000000000`** and ARN **`arn:aws:iam::000000000000:user/default`**.
+- **`lambda`** — **rest-json** paths such as **`POST /2015-03-31/functions`** (current AWS CLI and Terraform) and the older **JSON 1.1** + `X-Amz-Target` prefix **`Lambda_20150331`**. SigV4 scope must be **`lambda`**. Implemented in **`internal/lambda`**. See **`docs/LAMBDA.md`**.
 - **`ec2`** — **EC2** is the same **form-encoded** path as IAM/SQS (no `X-Amz-Target`): the router dispatches credential scope **`ec2`** to **`internal/ec2`**. Version **`2016-11-15`** is accepted. See § **EC2 emulation** below.
 
-Add another JSON 1.1 product by implementing `Service` and passing it to `awsserver.NewRouter` in `main`. Add S3–style behavior in `s3buckets` and route it from `awsserver.PrimaryHandler`. IAM and EC2 stay on the form/query path.
+Add another JSON 1.1 product by implementing `Service` and passing it to `awsserver.NewRouter` in `main`. Add S3–style behavior in `s3buckets` and route it from `awsserver.PrimaryHandler`. IAM, EC2, SQS, and STS stay on the form/query path.
 
 ### Admin HTTP routes (not AWS)
 
@@ -76,6 +78,10 @@ On startup, Twister reads **`server.json`** (see below). If that file is missing
 - **`TWISTER_EC2_DATA_PATH`** — absolute path to the **EC2** data directory (overrides `dataPath` + `ec2DataPath`; default basename **`ec2`**). Holds **`state.json`**.
 - **`TWISTER_EC2_AMI_CATALOG`** — absolute path to the **AMI catalog** JSON (overrides `dataPath` + **`ec2AmiCatalog`**; default basename **`ec2-ami-catalog.json`**). Maps `ImageId` strings to Docker images for **`run-instances`**.
 - **`TWISTER_EC2_PUBLIC_HOST`** — hostname or IP Twister reports as **`publicIpAddress`** on instances (for **`describe-instances`** / CLI `--query`). Default **`127.0.0.1`** when unset.
+- **`TWISTER_EC2_DOCKER_ADD_HOST`** — value passed to **`docker run --add-host`** for **instance** containers (default **`host.docker.internal:host-gateway`** when unset; use **`none`** to omit). Lets guests resolve the host where Twister listens.
+- **`TWISTER_EC2_CONTAINER_ENDPOINT_URL`** — base URL injected as **`AWS_ENDPOINT_URL`** and **`TWISTER_ENDPOINT_URL`** inside instance containers so the AWS CLI/SDK can reach Twister (**`none`** disables injection). When unset, defaults to **`http://host.docker.internal:<listenPort>`** using Twister’s configured **`listenAddress`** port.
+- **`TWISTER_EC2_IMPLICIT_ACCESS_KEY_ID`** — access key Twister **always** accepts for SigV4 (default **`TWISTER_ID`**) and injects as **`AWS_ACCESS_KEY_ID`** on EC2 instance containers when not overridden in AMI / server env. Lets “instance IAM” calls reach Secrets Manager, S3, etc. without listing this key in **`credentials.csv`**; the implicit mapping **overrides** the same access key id if present in the CSV.
+- **`TWISTER_EC2_IMPLICIT_SECRET_ACCESS_KEY`** — secret for the implicit access key (default **`TWISTER_SECRET`**), injected as **`AWS_SECRET_ACCESS_KEY`** under the same rules.
 - **`TWISTER_PID_FILE`** (or `SECRETS_LOCAL_PID_FILE`) — full path for the PID file (overrides `dataPath` + `pidFile` if set)
 
 **`dataPath`:** when non-empty, Twister places **`secrets.csv`**, **`parameters.csv`**, **`credentials.csv`**, **`secrets.json`**, **`parameters.json`**, and **`twister.log`** (basename only) under that directory, e.g. `dataPath: "/usr"` → `/usr/secrets.csv`, `/usr/credentials.csv`, etc. The `secretsCSV`, `parametersCSV`, `credentialsFile`, and other file keys still supply the **file name**; any directory in those strings is ignored when `dataPath` is set. When `dataPath` is empty, paths are relative to the current working directory (as before). Per-file env variables above, when set, are absolute paths and **do not** combine with `dataPath`. The **S3 bucket parent directory** is resolved the same way as other basenames: **`s3DataPath`** (default `buckets`) under `dataPath`, so with `dataPath: "/app"` you get `/app/buckets` for bucket folders. **SQS**, **Lambda**, and **EC2** on-disk data use the same pattern: **`sqsDataPath`** (default **`sqs`**), **`lambdaDataPath`** (default **`lambda`**), **`ec2DataPath`** (default **`ec2`**) as directory names under `dataPath` unless overridden by **`TWISTER_SQS_DATA_PATH`** / **`TWISTER_LAMBDA_DATA_PATH`** / **`TWISTER_EC2_DATA_PATH`**. The **AMI catalog** file defaults to **`ec2AmiCatalog`** (**`ec2-ami-catalog.json`**) under `dataPath`, overridable with **`TWISTER_EC2_AMI_CATALOG`**. **`s3MaxPutBodyBytes`** controls max accepted S3 object size for `PUT`; when omitted or non-positive, Twister uses **16777216 (16 MiB)**, and values above **2000000000** are rejected at startup.
@@ -160,6 +166,10 @@ export AWS_SECRET_ACCESS_KEY=test
 aws iam create-access-key \
   --endpoint-url http://localhost:8080 \
   --region us-east-1
+
+aws sts get-caller-identity \
+  --endpoint-url http://localhost:8080 \
+  --region us-east-1
 ```
 
 **Shortcut:** from the repo root, **`eval "$(make initial)"`** runs **`aws iam create-access-key`** against Twister (default **`http://localhost:8080`**; override **`TWISTER_ENDPOINT`**, **`PORT`**, or **`AWS_REGION`** in the Makefile / environment) and prints **`export AWS_ACCESS_KEY_ID=…`** and **`export AWS_SECRET_ACCESS_KEY=…`**, which **`eval`** applies to your current shell so the next CLI calls use the new pair.
@@ -182,19 +192,30 @@ Twister implements a **small** subset of the **EC2 Query API** (form body, XML r
     "ami-0localtest": {
       "dockerImage": "busybox:latest",
       "command": ["sleep", "3600"],
-      "defaultUser": "root"
+      "defaultUser": "root",
+      "env": {
+        "AWS_DEFAULT_REGION": "us-east-1"
+      }
     }
   }
 }
 ```
 
+Optional per-AMI **`env`** is merged with **`ec2ContainerExtraEnv`** from `server.json` and passed as **`docker -e`**. Twister also injects **`AWS_ENDPOINT_URL`** / **`TWISTER_ENDPOINT_URL`** (unless disabled) so processes inside the instance container can call **S3**, **Secrets Manager**, etc. on the same Twister host via **`host.docker.internal`** (Linux) and the listen port.
+
+**Images with `ENTRYPOINT`:** many tools images (notably **`amazon/aws-cli`**, whose entrypoint is **`aws`**) ignore your **`command`** unless you override the entrypoint. Set **`entrypoint`** in the catalog (e.g. **`"/bin/sh"`**) and use **`command`** like **`["-c", "sleep infinity"]`** so the instance container stays running. If you change **`dockerImage`** / **`entrypoint`** / **`command`**, **`terminate-instances`** (or **`docker rm`** the old **`twister-ec2-…`** container) and **`run-instances`** again — **`start-instances`** on an **existing** container definition cannot rewrite Docker’s entrypoint.
+
 Unknown **`ImageId`** returns **`InvalidAMIID.NotFound`**.
 
-**Supported actions (MVP):** `CreateKeyPair`, `CreateVpc`, `CreateSubnet`, `DescribeVpcs`, `DescribeSubnets`, `CreateSecurityGroup`, `AuthorizeSecurityGroupIngress`, `DescribeSecurityGroups`, `RunInstances` (single instance: **`MinCount`** = **`MaxCount`** = **1**), `DescribeInstances` (including filters **`instance-state-name`**, **`tag:Name`**, **`resource-id`**), `StopInstances`, `StartInstances`, `TerminateInstances`.
+**Supported actions (MVP):** `CreateKeyPair`, `ImportKeyPair`, `DescribeKeyPairs`, `DeleteKeyPair`, `CreateVpc`, `DescribeVpcs`, `DeleteVpc`, `DescribeVpcAttribute`, `ModifyVpcAttribute`, `CreateSubnet`, `DescribeSubnets`, `DeleteSubnet`, `ModifySubnetAttribute`, `CreateSecurityGroup`, `DeleteSecurityGroup`, `AuthorizeSecurityGroupIngress`, `AuthorizeSecurityGroupEgress`, `RevokeSecurityGroupIngress`, `RevokeSecurityGroupEgress`, `DescribeSecurityGroups`, `DescribeSecurityGroupRules`, `RunInstances` (single instance: **`MinCount`** = **`MaxCount`** = **1**), `DescribeInstances` (including filters **`instance-state-name`**, **`tag:Name`**, **`resource-id`**), `DescribeInstanceAttribute`, `DescribeInstanceTypes`, `DescribeInstanceCreditSpecifications`, `DescribeNetworkInterfaces`, `CreateTags`, `DeleteTags`, `DescribeTags`, `StopInstances`, `StartInstances`, `TerminateInstances`. Terraform **`aws_vpc`**, **`aws_subnet`**, **`aws_security_group`**, **`aws_key_pair`**, and **`aws_instance`** use these calls.
 
 **Security group → ports:** for **`RunInstances`**, **TCP** rules where **`FromPort`** = **`ToPort`** > 0 become **`docker run -p <port>:<port>`** (host publishes all interfaces). Other protocols and **`-1`** are ignored for publishing.
 
 **Addressing:** instances get a fixed private IP placeholder in XML; **`publicIpAddress`** is **`TWISTER_EC2_PUBLIC_HOST`** or **`127.0.0.1`**.
+
+**Reaching Twister from an instance container:** by default, **`RunInstances`** / recreated containers get **`--add-host host.docker.internal:host-gateway`**, **`AWS_ENDPOINT_URL`** / **`TWISTER_ENDPOINT_URL`**, and **`AWS_ACCESS_KEY_ID`** / **`AWS_SECRET_ACCESS_KEY`** (defaults **`TWISTER_ID`** / **`TWISTER_SECRET`**, overridable with **`TWISTER_EC2_IMPLICIT_*`** env vars) so the AWS CLI/SDK can authenticate like a workload inside AWS. Override with **`TWISTER_EC2_DOCKER_ADD_HOST`** / **`TWISTER_EC2_CONTAINER_ENDPOINT_URL`** or **`ec2DockerAddHost`** / **`ec2ContainerTwisterEndpoint`** in `server.json`; set either URL or add-host to **`none`** to skip that injection. Per-AMI **`env`** and **`ec2ContainerExtraEnv`** can supply explicit **`AWS_*`** values (they win when non-empty). Extra **`docker -e`** pairs come from **`ec2ContainerExtraEnv`** in `server.json` and per-AMI **`env`** in the catalog (AMI values override keys duplicated in **`ec2ContainerExtraEnv`**).
+
+**Deleting instances:** there is no separate delete API — use **`aws ec2 terminate-instances`** (stops/removes the Docker container; the instance remains in **`state.json`** as **`terminated`**).
 
 **Not modeled:** ENIs, IGW, EBS, user-data, IMDS, full EC2 error catalog, multi-instance launch, real SSH into guests.
 
@@ -214,6 +235,8 @@ aws ec2 run-instances --endpoint-url "$EP" --region "$REG" \
 
 aws ec2 describe-instances --endpoint-url "$EP" --region "$REG" \
   --query 'Reservations[].Instances[].PublicIpAddress' --output text
+
+aws ec2 terminate-instances --endpoint-url "$EP" --region "$REG" --instance-ids i-...
 ```
 
 ### Secret values (Secrets Manager data plane, durable)
@@ -231,7 +254,7 @@ name,region,secretString,createdDate,versionId
 my-app-db,us-west-2,"super-secret",2020-01-02T03:04:05Z,
 ```
 
-**Columns:** `name`, `secretString` (or `secret_string`); optional `region` (empty → `us-east-1`); optional `createdDate` / `created_date` (RFC3339 or Unix); optional `versionId` / `version_id` (default derived if empty). **GetSecretValue** only returns a secret when the request’s SigV4 signing **region** matches the row’s `region` (same name in two regions is two independent secrets). Without a header, columns are: name, secretString, optional createdDate, optional versionId, optional region.
+**Columns:** `name`, `secretString` (or `secret_string`); optional `region` (empty → `us-east-1`); optional `createdDate` / `created_date` (RFC3339 or Unix); optional `versionId` / `version_id` (default derived if empty). After a Twister write, the CSV also includes optional `description`, `kmsKeyId`, `tags` (JSON object), `resourcePolicy`, and `lastChangedDate`. **GetSecretValue** only returns a secret when the request’s SigV4 signing **region** matches the row’s `region` (same name in two regions is two independent secrets). Without a header, columns are: name, secretString, optional createdDate, optional versionId, optional region.
 
 `secrets.json` format (array of objects), optional overlay:
 
@@ -285,7 +308,9 @@ Successful responses use `Content-Type: application/x-amz-json-1.1` and include 
 
 ### Create or update a secret (CLI)
 
-`create-secret` is supported with **`--secret-string`**. The same `Name` (upsert) updates the in-memory store and rewrites the **`secrets.csv`** file on disk. If the name is new, a row is added. **SecretBinary** is not supported by Twister yet.
+`create-secret` is supported with optional **`--secret-string`**. Creating a name that already exists in that region returns **`ResourceExistsException`**. Use **`put-secret-value`** or **`update-secret`** to change a value. **SecretBinary** is not supported by Twister yet.
+
+**DescribeSecret**, **DeleteSecret**, **TagResource**, **UntagResource**, **GetResourcePolicy**, **PutResourcePolicy**, and **DeleteResourcePolicy** are implemented so Terraform `aws_secretsmanager_secret` and `aws_secretsmanager_secret_version` can refresh, tag, and destroy secrets. Twister deletes secrets immediately, including when the client sends a recovery window.
 
 ```bash
 export AWS_ACCESS_KEY_ID=test
@@ -294,6 +319,12 @@ export AWS_SECRET_ACCESS_KEY=test
 aws secretsmanager create-secret \
   --name my-new-secret \
   --secret-string 'plain-or-json-string' \
+  --endpoint-url http://localhost:8080 \
+  --region us-east-1
+
+aws secretsmanager put-secret-value \
+  --secret-id my-new-secret \
+  --secret-string 'updated-value' \
   --endpoint-url http://localhost:8080 \
   --region us-east-1
 ```
@@ -309,13 +340,15 @@ name,region,value,type,version,lastModified
 /twister/demo,us-east-1,from-parameters-csv,String,1,2020-01-15T12:00:00Z
 ```
 
-**Columns:** `name` (full parameter name, often a path such as `/app/config`); `value`; optional `region` (empty → `us-east-1`); optional `type` (`String`, `StringList`, or `SecureString`, default `String`); optional `version` (integer, default `1`); optional `lastModified` (RFC3339). **GetParameter** only returns a value when the SigV4 signing **region** matches the row. Without a header, the default column order is: name, value, optional region, optional type, optional version, optional lastModified.
+**Columns:** `name` (full parameter name, often a path such as `/app/config`); `value`; optional `region` (empty → `us-east-1`); optional `type` (`String`, `StringList`, or `SecureString`, default `String`); optional `version` (integer, default `1`); optional `lastModified` (RFC3339). After a Twister write, the CSV also includes optional `description`, `dataType`, `tier`, `allowedPattern`, `keyId`, and `tags` (JSON object). **GetParameter** only returns a value when the SigV4 signing **region** matches the row. Without a header, the default column order is: name, value, optional region, optional type, optional version, optional lastModified.
 
-`parameters.json` (optional array of objects) may include `name`, `region`, `value`, `type`, `version`, and `lastModified` (RFC3339 string or Unix seconds as a number).
+`parameters.json` (optional array of objects) may include `name`, `region`, `value`, `type`, `version`, `lastModified` (RFC3339 string or Unix seconds as a number), plus optional `description`, `dataType`, `tier`, `allowedPattern`, `keyId`, and `tags`.
 
 **GetParameter** accepts a **Name** or an **`arn:aws:ssm:…:parameter/…`** ARN; the ARN’s region must match the request signing region. For **`SecureString`**, the request must set **`WithDecryption`** to **`true`** or Twister returns an error (same rule as AWS).
 
-**PutParameter** writes through to **`parameters.csv`** (full file replace, like `CreateSecret`). **`Overwrite`** defaults to false: creating a name that already exists in that region returns **`ParameterAlreadyExists`**. Updates set a new **Version** and **LastModifiedDate**.
+**PutParameter** writes through to **`parameters.csv`** (full file replace, like `CreateSecret`). **`Overwrite`** defaults to false: creating a name that already exists in that region returns **`ParameterAlreadyExists`**. Updates set a new **Version** and **LastModifiedDate**. Create may include **`Tags`**, **`Description`**, **`Tier`**, and **`DataType`**.
+
+**DeleteParameter**, **DescribeParameters** (including `ParameterFilters` with `Key=Name`), **ListTagsForResource**, **AddTagsToResource**, and **RemoveTagsFromResource** (`ResourceType=Parameter`) are implemented so Terraform `aws_ssm_parameter` can refresh, tag, and destroy parameters.
 
 ### Test with AWS CLI (Parameter Store)
 
@@ -339,6 +372,134 @@ aws ssm put-parameter \
 ```
 
 To update an existing name, add **`--overwrite`**.
+
+### Terraform
+
+Point the HashiCorp AWS provider at Twister. The provider calls **STS** `GetCallerIdentity` during configuration, then the resource APIs below.
+
+```hcl
+provider "aws" {
+  region                  = "us-east-1"
+  access_key              = "AKIA..."
+  secret_key              = "..."
+  skip_metadata_api_check = true
+  s3_use_path_style       = true
+
+  endpoints {
+    sts             = "http://localhost:8080"
+    ssm             = "http://localhost:8080"
+    sqs             = "http://localhost:8080"
+    secretsmanager  = "http://localhost:8080"
+    s3              = "http://localhost:8080"
+    s3control       = "http://localhost:8080"
+    iam             = "http://localhost:8080"
+    lambda          = "http://localhost:8080"
+    ec2             = "http://localhost:8080"
+  }
+}
+
+resource "aws_ssm_parameter" "demo" {
+  name  = "/tf/demo"
+  type  = "String"
+  value = "hello"
+}
+
+resource "aws_sqs_queue" "demo" {
+  name = "tf-demo-queue"
+}
+
+resource "aws_secretsmanager_secret" "demo" {
+  name                    = "tf-demo-secret"
+  recovery_window_in_days = 0
+}
+
+resource "aws_secretsmanager_secret_version" "demo" {
+  secret_id     = aws_secretsmanager_secret.demo.id
+  secret_string = "s3cr3t"
+}
+
+resource "aws_s3_bucket" "demo" {
+  bucket = "tf-demo-buck"
+
+  tags = {
+    owner = "tf"
+  }
+}
+
+resource "aws_iam_user" "demo" {
+  name = "tf-user"
+
+  tags = {
+    owner = "tf"
+  }
+}
+
+resource "aws_iam_access_key" "demo" {
+  user = aws_iam_user.demo.name
+}
+
+resource "aws_lambda_function" "demo" {
+  function_name = "tf-demo-fn"
+  role          = "arn:aws:iam::000000000000:role/twister"
+  package_type  = "Image"
+  image_uri     = "twister-echo:local"
+  timeout       = 10
+  memory_size   = 256
+
+  tags = {
+    owner = "tf"
+  }
+}
+
+resource "aws_lambda_event_source_mapping" "demo" {
+  event_source_arn = aws_sqs_queue.demo.arn
+  function_name    = aws_lambda_function.demo.arn
+  batch_size       = 1
+}
+
+resource "aws_vpc" "demo" {
+  cidr_block = "10.1.0.0/16"
+
+  tags = {
+    Name = "tf-vpc"
+  }
+}
+
+resource "aws_subnet" "demo" {
+  vpc_id     = aws_vpc.demo.id
+  cidr_block = "10.1.1.0/24"
+}
+
+resource "aws_security_group" "demo" {
+  name        = "tf-sg"
+  description = "tf"
+  vpc_id      = aws_vpc.demo.id
+
+  ingress {
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+
+resource "aws_key_pair" "demo" {
+  key_name   = "tf-key"
+  public_key = file("~/.ssh/id_rsa.pub")
+}
+
+resource "aws_instance" "demo" {
+  ami                    = "ami-0abc123def456"
+  instance_type          = "t3.micro"
+  subnet_id              = aws_subnet.demo.id
+  vpc_security_group_ids = [aws_security_group.demo.id]
+  key_name               = aws_key_pair.demo.key_name
+}
+```
+
+Set **`s3_use_path_style = true`** so the provider talks to Twister with path-style URLs (`/bucket` rather than `bucket.localhost`). Point both **`s3`** and **`s3control`** at Twister: `aws_s3_bucket` reads and updates tags through S3 Control `ListTagsForResource` / `TagResource` / `UntagResource`, then falls back to `GetBucketTagging` / `PutBucketTagging` / `DeleteBucketTagging`. Use a hostname endpoint such as **`http://localhost:8080`**, not an IP address: the S3 Control client prefixes the account ID onto the host (`000000000000.localhost`), and Twister must accept that connection.
+
+`aws_ssm_parameter`, `aws_sqs_queue`, `aws_secretsmanager_secret`, `aws_secretsmanager_secret_version`, `aws_s3_bucket`, `aws_iam_user`, `aws_iam_access_key`, `aws_lambda_function`, `aws_lambda_event_source_mapping`, `aws_vpc`, `aws_subnet`, `aws_security_group`, `aws_key_pair`, and `aws_instance` create, refresh, update, and destroy against Twister. Lambda Terraform uses the rest-json API (`/2015-03-31/functions`, tags, configuration, and code). Twister Lambda v1 is container-image only, so set `package_type = "Image"` and `image_uri`. `aws_instance` still launches the Docker container mapped by the AMI catalog, so Docker must be available and `ami` must be a catalog `ImageId`. `aws_key_pair` imports `public_key` with `ImportKeyPair`. The AWS provider still waits through its SQS create/delete confirmation polls, so queue apply and destroy take longer than the SSM parameter even though Twister is immediately consistent.
 
 ### S3 (buckets on disk)
 
@@ -376,7 +537,7 @@ In **Docker**, mount your data directory to **`/app`**: the default bucket root 
 Twister can **create**, **invoke**, and **list** function definitions that point at **container images**; each invoke runs `docker run` with the event JSON on **stdin** and reads the result from **stdout** (not full AWS parity — see the doc).
 
 - **Full instructions:** **`docs/LAMBDA.md`** (docker CLI, `TWISTER_LAMBDA_DATA_PATH`, `create-function` / `invoke`, **event source mapping** for SQS, and the v1 “invoke after dequeue” behavior for **S3 → SQS → Lambda** style flows).
-- **Credential scope** for the CLI: **`lambda`**; **`X-Amz-Target`** uses the **`Lambda_20150331.***` prefix, like the real AWS API.
+- **Credential scope** for the CLI: **`lambda`**. Current AWS CLI uses rest-json URLs under `/2015-03-31/`. JSON 1.1 clients can still send **`X-Amz-Target`** with the **`Lambda_20150331.***` prefix.
 
 ## Docker (Makefile)
 
@@ -401,13 +562,15 @@ Same as **`go test ./...`**.
 
 ## Notes
 
-- **Secrets Manager:** **`secretsmanager.GetSecretValue`** and **`secretsmanager.CreateSecret`** (with `SecretString`; upsert by name) are implemented. Other `X-Amz-Target` values for that service return error-shaped JSON. Unregistered **service** names in `X-Amz-Target` are rejected.
-- **Parameter Store (SSM):** **`ssm.GetParameter`** and **`ssm.PutParameter`** are implemented for `String` / `StringList` / `SecureString` (with the `WithDecryption` rule above). Other SSM operations are not implemented yet.
-- **S3:** path-style **`PUT/GET/HEAD/DELETE`**: **CreateBucket** / **DeleteBucket** on `/{bucket}`; **PutObject** / **GetObject** / **DeleteObject** on `/{bucket}/{key}` (arbitrary `key` depth under **`s3DataPath`/`{region}`/`{bucket}`**). `GET`/`DELETE` a bucket name alone (list / empty delete semantics) is not fully modeled.
-- **SQS:** per-region queue JSON files; clients use credential scope **`sqs`**. S3 can enqueue **S3 event** payloads to a queue; see the repo’s SQS implementation for supported operations. Optional **SQS → Lambda** mapping: **`docs/LAMBDA.md`**.
-- **Lambda:** subset of the **`Lambda_20150331`** control/invoke API; **Docker** required on the host. See **`docs/LAMBDA.md`** and **`internal/lambda`**.
-- **IAM:** **`CreateAccessKey`** on the Query API (form body). The credential scope must be **`iam`**, not `secretsmanager` or `ssm`.
-- SigV4 checks use the per-service name in the credential scope (e.g. **`secretsmanager`**, **`ssm`**, **`iam`**, **`lambda`**, plus **`s3`**, **`sqs`** for the respective wire paths), optional **±15 minute** clock skew on `X-Amz-Date`, and support for **`UNSIGNED-PAYLOAD`**, **empty** `X-Amz-Content-Sha256` (hashed body), or a **hex** content SHA256, matching common AWS CLI / SDK behavior. For **JSON 1.1** services, the scope’s service name must **match** the normalized `X-Amz-Target` prefix.
+- **Secrets Manager:** **`secretsmanager.GetSecretValue`**, **`CreateSecret`**, **`DescribeSecret`**, **`PutSecretValue`**, **`UpdateSecret`**, **`DeleteSecret`**, tag APIs, and resource-policy APIs are implemented. Other `X-Amz-Target` values for that service return error-shaped JSON. Unregistered **service** names in `X-Amz-Target` are rejected.
+- **Parameter Store (SSM):** **`ssm.GetParameter`**, **`ssm.PutParameter`**, **`ssm.DeleteParameter`**, **`ssm.DescribeParameters`**, and parameter tag APIs are implemented for `String` / `StringList` / `SecureString` (with the `WithDecryption` rule above). Other SSM operations are not implemented yet.
+- **S3:** path-style **`PUT/GET/HEAD/DELETE`**: **CreateBucket** / **HeadBucket** / **GetBucketLocation** / **GetBucketAcl** / bucket tagging / **DeleteBucket** on `/{bucket}`; **PutObject** / **GetObject** / **DeleteObject** on `/{bucket}/{key}` (arbitrary `key` depth under **`s3DataPath`/`{region}`/`{bucket}`**). Terraform **`aws_s3_bucket`** uses those calls plus S3 Control tagging. Optional bucket configs Terraform reads (policy, CORS, website, lifecycle, …) return AWS “not configured” errors. `GET` a bucket name alone (list objects v1) is not fully modeled.
+- **SQS:** per-region queue JSON files; clients use credential scope **`sqs`**. S3 can enqueue **S3 event** payloads to a queue; see the repo’s SQS implementation for supported operations. Optional **SQS → Lambda** mapping: **`docs/LAMBDA.md`**. Terraform **`aws_sqs_queue`** uses **`CreateQueue`**, **`GetQueueAttributes`**, **`SetQueueAttributes`**, tags, and **`DeleteQueue`**. JSON error responses include the `x-amzn-query-error` header so the AWS SDK reports Query-compatible codes such as `AWS.SimpleQueueService.NonExistentQueue`.
+- **STS:** **`GetCallerIdentity`** on the Query API (form body). The credential scope must be **`sts`**.
+- **Lambda:** subset of the Lambda rest-json and **`Lambda_20150331`** control/invoke API; **Docker** required on the host for invoke. Terraform **`aws_lambda_function`** and **`aws_lambda_event_source_mapping`** use Create/Get/Update/Delete, tags, versions, and concurrency. See **`docs/LAMBDA.md`** and **`internal/lambda`**.
+- **IAM:** Query API users and access keys (`CreateUser`, `GetUser`, `UpdateUser`, `DeleteUser`, `ListUserTags`, `TagUser`, `UntagUser`, `CreateAccessKey`, `ListAccessKeys`, `UpdateAccessKey`, `DeleteAccessKey`). Inactive keys stay in **`credentials.csv`** but are rejected by SigV4. The credential scope must be **`iam`**, not `secretsmanager` or `ssm`. Terraform **`aws_iam_user`** and **`aws_iam_access_key`** use these calls.
+- **EC2:** Query API VPC, subnet, security group, key pair, and instance lifecycle used by Terraform **`aws_vpc`**, **`aws_subnet`**, **`aws_security_group`**, **`aws_key_pair`**, and **`aws_instance`**. `RunInstances` still requires Docker and a catalog AMI. See § **EC2 emulation**.
+- SigV4 checks use the per-service name in the credential scope (e.g. **`secretsmanager`**, **`ssm`**, **`iam`**, **`lambda`**, **`sts`**, plus **`s3`**, **`sqs`** for the respective wire paths), optional **±15 minute** clock skew on `X-Amz-Date`, and support for **`UNSIGNED-PAYLOAD`**, **empty** `X-Amz-Content-Sha256` (hashed body), or a **hex** content SHA256, matching common AWS CLI / SDK behavior. For **JSON 1.1** services, the scope’s service name must **match** the normalized `X-Amz-Target` prefix.
 
 ### Troubleshooting: `UnrecognizedClientException` / “security token … is invalid”
 

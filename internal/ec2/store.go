@@ -25,55 +25,81 @@ type diskState struct {
 }
 
 type keyPairRec struct {
-	Region      string `json:"region"`
-	Name        string `json:"name"`
-	KeyPairID   string `json:"keyPairId"`
-	Fingerprint string `json:"fingerprint"`
+	Region      string            `json:"region"`
+	Name        string            `json:"name"`
+	KeyPairID   string            `json:"keyPairId"`
+	Fingerprint string            `json:"fingerprint"`
+	KeyType     string            `json:"keyType,omitempty"`
+	PublicKey   string            `json:"publicKey,omitempty"`
+	Tags        map[string]string `json:"tags,omitempty"`
 }
 
 type vpcRec struct {
-	ID        string `json:"id"`
-	Region    string `json:"region"`
-	CidrBlock string `json:"cidrBlock"`
+	ID                               string            `json:"id"`
+	Region                           string            `json:"region"`
+	CidrBlock                        string            `json:"cidrBlock"`
+	EnableDNSSupport                 bool              `json:"enableDnsSupport"`
+	EnableDNSHostnames               bool              `json:"enableDnsHostnames"`
+	EnableNetworkAddressUsageMetrics bool              `json:"enableNetworkAddressUsageMetrics"`
+	DNSConfigured                    bool              `json:"dnsConfigured,omitempty"`
+	InstanceTenancy                  string            `json:"instanceTenancy,omitempty"`
+	Tags                             map[string]string `json:"tags,omitempty"`
 }
 
 type subnetRec struct {
-	ID        string `json:"id"`
-	Region    string `json:"region"`
-	VpcID     string `json:"vpcId"`
-	CidrBlock string `json:"cidrBlock"`
+	ID                  string            `json:"id"`
+	Region              string            `json:"region"`
+	VpcID               string            `json:"vpcId"`
+	CidrBlock           string            `json:"cidrBlock"`
+	AvailabilityZone    string            `json:"availabilityZone,omitempty"`
+	MapPublicIPOnLaunch bool              `json:"mapPublicIpOnLaunch,omitempty"`
+	Tags                map[string]string `json:"tags,omitempty"`
 }
 
 type ingressRule struct {
-	Protocol string `json:"protocol"`
-	FromPort int    `json:"fromPort"`
-	ToPort   int    `json:"toPort"`
-	CidrIPv4 string `json:"cidrIpv4"`
+	RuleID        string `json:"ruleId,omitempty"`
+	Protocol      string `json:"protocol"`
+	FromPort      int    `json:"fromPort"`
+	ToPort        int    `json:"toPort"`
+	CidrIPv4      string `json:"cidrIpv4,omitempty"`
+	CidrIPv6      string `json:"cidrIpv6,omitempty"`
+	SourceGroupID string `json:"sourceGroupId,omitempty"`
 }
 
 type securityGroupRec struct {
-	ID          string        `json:"id"`
-	Region      string        `json:"region"`
-	VpcID       string        `json:"vpcId"`
-	Name        string        `json:"name"`
-	Description string        `json:"description"`
-	Ingress     []ingressRule `json:"ingress"`
+	ID          string            `json:"id"`
+	Region      string            `json:"region"`
+	VpcID       string            `json:"vpcId"`
+	Name        string            `json:"name"`
+	Description string            `json:"description"`
+	Ingress     []ingressRule     `json:"ingress"`
+	Egress      []ingressRule     `json:"egress"`
+	Tags        map[string]string `json:"tags,omitempty"`
 }
 
 type instanceRec struct {
-	ID               string            `json:"id"`
-	Region           string            `json:"region"`
-	AMI              string            `json:"ami"`
-	SubnetID         string            `json:"subnetId"`
-	SecurityGroupIDs []string          `json:"securityGroupIds"`
-	State            string            `json:"state"`
-	PrivateIPAddress string            `json:"privateIpAddress"`
-	PublicIPAddress  string            `json:"publicIpAddress"`
-	DockerImage      string            `json:"dockerImage"`
-	DockerCommand    []string          `json:"dockerCommand,omitempty"`
-	ContainerName    string            `json:"containerName"`
-	User             string            `json:"user"`
-	Tags             map[string]string `json:"tags"`
+	ID                    string            `json:"id"`
+	Region                string            `json:"region"`
+	AMI                   string            `json:"ami"`
+	InstanceType          string            `json:"instanceType,omitempty"`
+	KeyName               string            `json:"keyName,omitempty"`
+	VpcID                 string            `json:"vpcId,omitempty"`
+	SubnetID              string            `json:"subnetId"`
+	SecurityGroupIDs      []string          `json:"securityGroupIds"`
+	State                 string            `json:"state"`
+	PrivateIPAddress      string            `json:"privateIpAddress"`
+	PublicIPAddress       string            `json:"publicIpAddress"`
+	DockerImage           string            `json:"dockerImage"`
+	DockerEntrypoint      string            `json:"dockerEntrypoint,omitempty"`
+	DockerCommand         []string          `json:"dockerCommand,omitempty"`
+	ContainerName         string            `json:"containerName"`
+	User                  string            `json:"user"`
+	UserData              string            `json:"userData,omitempty"`
+	DisableAPITermination bool              `json:"disableApiTermination,omitempty"`
+	DisableAPIStop        bool              `json:"disableApiStop,omitempty"`
+	ShutdownBehavior      string            `json:"shutdownBehavior,omitempty"`
+	LaunchTime            string            `json:"launchTime,omitempty"`
+	Tags                  map[string]string `json:"tags"`
 }
 
 func kpKey(region, name string) string {
@@ -181,15 +207,21 @@ func (s *Store) Snapshot() diskState {
 		Instances:      map[string]instanceRec{},
 	}
 	for k, v := range s.st.KeyPairs {
+		v.Tags = maps.Clone(v.Tags)
 		out.KeyPairs[k] = v
 	}
 	for k, v := range s.st.VPCs {
+		v.Tags = maps.Clone(v.Tags)
 		out.VPCs[k] = v
 	}
 	for k, v := range s.st.Subnets {
+		v.Tags = maps.Clone(v.Tags)
 		out.Subnets[k] = v
 	}
 	for k, v := range s.st.SecurityGroups {
+		v.Tags = maps.Clone(v.Tags)
+		v.Ingress = slices.Clone(v.Ingress)
+		v.Egress = slices.Clone(v.Egress)
 		out.SecurityGroups[k] = v
 	}
 	for k, v := range s.st.Instances {

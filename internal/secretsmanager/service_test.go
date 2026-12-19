@@ -77,7 +77,7 @@ func TestService_regionFromContext(t *testing.T) {
 	}
 }
 
-func TestService_CreateSecret_upsert(t *testing.T) {
+func TestService_CreateSecret_createAndRejectDuplicate(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "secrets.csv")
 	st := secretstore.NewStore()
 	sv := New(st, p)
@@ -99,15 +99,103 @@ func TestService_CreateSecret_upsert(t *testing.T) {
 	rr2 := httptest.NewRecorder()
 	body2 := `{"Name":"new-one","SecretString":"v2"}`
 	sv.Handle(rr2, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx), "CreateSecret", []byte(body2))
-	if rr2.Code != http.StatusOK {
-		t.Fatalf("update: %d %s", rr2.Code, rr2.Body.String())
+	if rr2.Code != http.StatusBadRequest || !strings.Contains(rr2.Body.String(), "ResourceExistsException") {
+		t.Fatalf("duplicate: %d %s", rr2.Code, rr2.Body.String())
 	}
-	if st.Lookup("new-one").SecretString != "v2" {
-		t.Fatalf("expected v2, got %q", st.Lookup("new-one").SecretString)
+	if st.Lookup("new-one").SecretString != "v1" {
+		t.Fatalf("value changed on duplicate create: %q", st.Lookup("new-one").SecretString)
 	}
-	b2, _ := os.ReadFile(p)
-	if !strings.Contains(string(b2), "v2") {
-		t.Fatalf("csv not updated: %s", b2)
+}
+
+func TestService_terraformSecretLifecycle(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "secrets.csv")
+	st := secretstore.NewStore()
+	sv := New(st, p)
+	ctx := awsserver.WithSigningRegion(context.Background(), "us-east-1")
+
+	rr := httptest.NewRecorder()
+	sv.Handle(rr, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx), "CreateSecret", []byte(`{"Name":"tf-demo","Description":"demo","Tags":[{"Key":"owner","Value":"tf"}]}`))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("create: %d %s", rr.Code, rr.Body.String())
+	}
+	var created struct {
+		ARN  string `json:"ARN"`
+		Name string `json:"Name"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.ARN == "" {
+		t.Fatal("missing ARN")
+	}
+
+	rr = httptest.NewRecorder()
+	sv.Handle(rr, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx), "DescribeSecret", []byte(`{"SecretId":"`+created.ARN+`"}`))
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"demo"`) {
+		t.Fatalf("describe: %d %s", rr.Code, rr.Body.String())
+	}
+
+	rr = httptest.NewRecorder()
+	sv.Handle(rr, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx), "GetResourcePolicy", []byte(`{"SecretId":"`+created.ARN+`"}`))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("get policy: %d %s", rr.Code, rr.Body.String())
+	}
+
+	rr = httptest.NewRecorder()
+	sv.Handle(rr, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx), "PutSecretValue", []byte(`{"SecretId":"`+created.ARN+`","SecretString":"s3cr3t","ClientRequestToken":"tok-1"}`))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("put value: %d %s", rr.Code, rr.Body.String())
+	}
+
+	rr = httptest.NewRecorder()
+	sv.Handle(rr, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx), "GetSecretValue", []byte(`{"SecretId":"`+created.ARN+`","VersionId":"tok-1"}`))
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "s3cr3t") {
+		t.Fatalf("get value: %d %s", rr.Code, rr.Body.String())
+	}
+
+	rr = httptest.NewRecorder()
+	sv.Handle(rr, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx), "UpdateSecret", []byte(`{"SecretId":"`+created.ARN+`","Description":"updated"}`))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("update: %d %s", rr.Code, rr.Body.String())
+	}
+
+	rr = httptest.NewRecorder()
+	sv.Handle(rr, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx), "TagResource", []byte(`{"SecretId":"`+created.ARN+`","Tags":[{"Key":"env","Value":"dev"}]}`))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("tag: %d %s", rr.Code, rr.Body.String())
+	}
+
+	rr = httptest.NewRecorder()
+	sv.Handle(rr, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx), "UntagResource", []byte(`{"SecretId":"`+created.ARN+`","TagKeys":["owner"]}`))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("untag: %d %s", rr.Code, rr.Body.String())
+	}
+
+	rec := st.Lookup("tf-demo")
+	if rec == nil || rec.Description != "updated" || rec.Tags["env"] != "dev" || rec.Tags["owner"] != "" {
+		t.Fatalf("after update %#v", rec)
+	}
+
+	rr = httptest.NewRecorder()
+	sv.Handle(rr, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx), "DeleteSecret", []byte(`{"SecretId":"`+created.ARN+`","ForceDeleteWithoutRecovery":true}`))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("delete: %d %s", rr.Code, rr.Body.String())
+	}
+	if st.Lookup("tf-demo") != nil {
+		t.Fatal("secret still present")
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "tf-demo") {
+		t.Fatalf("csv still has secret: %s", b)
+	}
+
+	rr = httptest.NewRecorder()
+	sv.Handle(rr, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx), "DescribeSecret", []byte(`{"SecretId":"tf-demo"}`))
+	if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "ResourceNotFoundException") {
+		t.Fatalf("missing describe: %d %s", rr.Code, rr.Body.String())
 	}
 }
 

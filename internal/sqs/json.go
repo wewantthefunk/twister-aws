@@ -69,6 +69,18 @@ func (s *Service) handleAmzJSON(w http.ResponseWriter, r *http.Request, body []b
 		s.jsonDeleteMessage(w, body, region, requestID)
 	case "PurgeQueue":
 		s.jsonPurgeQueue(w, body, region, requestID)
+	case "DeleteQueue":
+		s.jsonDeleteQueue(w, body, region, requestID)
+	case "GetQueueAttributes":
+		s.jsonGetQueueAttributes(w, body, region, requestID)
+	case "SetQueueAttributes":
+		s.jsonSetQueueAttributes(w, body, region, requestID)
+	case "ListQueueTags":
+		s.jsonListQueueTags(w, body, region, requestID)
+	case "TagQueue":
+		s.jsonTagQueue(w, body, region, requestID)
+	case "UntagQueue":
+		s.jsonUntagQueue(w, body, region, requestID)
 	default:
 		writeJSON1Err(w, http.StatusBadRequest, "com.amazonaws.sqs#InvalidAction", "unsupported X-Amz-Target operation: "+op, requestID)
 	}
@@ -77,7 +89,9 @@ func (s *Service) handleAmzJSON(w http.ResponseWriter, r *http.Request, body []b
 // --- request bodies ---
 
 type jCreateQueue struct {
-	QueueName string `json:"QueueName"`
+	QueueName  string            `json:"QueueName"`
+	Attributes map[string]string `json:"Attributes"`
+	Tags       map[string]string `json:"Tags"`
 }
 
 type jGetQueueUrl struct {
@@ -101,19 +115,47 @@ type jReceiveMessage struct {
 }
 
 type jDeleteMessage struct {
-	QueueUrl       string `json:"QueueUrl"`
-	ReceiptHandle  string `json:"ReceiptHandle"`
+	QueueUrl      string `json:"QueueUrl"`
+	ReceiptHandle string `json:"ReceiptHandle"`
 }
 
 type jPurgeQueue struct {
 	QueueUrl string `json:"QueueUrl"`
 }
 
+type jDeleteQueue struct {
+	QueueUrl string `json:"QueueUrl"`
+}
+
+type jGetQueueAttributes struct {
+	QueueUrl       string   `json:"QueueUrl"`
+	AttributeNames []string `json:"AttributeNames"`
+}
+
+type jSetQueueAttributes struct {
+	QueueUrl   string            `json:"QueueUrl"`
+	Attributes map[string]string `json:"Attributes"`
+}
+
+type jListQueueTags struct {
+	QueueUrl string `json:"QueueUrl"`
+}
+
+type jTagQueue struct {
+	QueueUrl string            `json:"QueueUrl"`
+	Tags     map[string]string `json:"Tags"`
+}
+
+type jUntagQueue struct {
+	QueueUrl string   `json:"QueueUrl"`
+	TagKeys  []string `json:"TagKeys"`
+}
+
 type jMessageOut struct {
-	MessageId      string `json:"MessageId"`
-	ReceiptHandle  string `json:"ReceiptHandle"`
-	MD5OfBody      string `json:"MD5OfBody"`
-	Body           string `json:"Body"`
+	MessageId     string `json:"MessageId"`
+	ReceiptHandle string `json:"ReceiptHandle"`
+	MD5OfBody     string `json:"MD5OfBody"`
+	Body          string `json:"Body"`
 }
 
 // --- operations ---
@@ -132,7 +174,7 @@ func (s *Service) jsonCreateQueue(w http.ResponseWriter, body []byte, region, ba
 		writeJSON1Err(w, http.StatusBadRequest, "com.amazonaws.sqs#InvalidParameter", "Invalid queue name", requestID)
 		return
 	}
-	if err := s.Manager.CreateQueue(region, in.QueueName); err != nil {
+	if err := s.Manager.CreateQueueWith(region, in.QueueName, in.Attributes, in.Tags); err != nil {
 		mapManagerErrJSON(w, err, requestID)
 		return
 	}
@@ -217,8 +259,8 @@ func (s *Service) jsonSendMessage(w http.ResponseWriter, body []byte, region, re
 	}
 	w.Header().Set("x-amzn-RequestId", requestID)
 	writeJSON1(w, http.StatusOK, struct {
-		MessageId          string `json:"MessageId"`
-		MD5OfMessageBody   string `json:"MD5OfMessageBody"`
+		MessageId        string `json:"MessageId"`
+		MD5OfMessageBody string `json:"MD5OfMessageBody"`
 	}{MessageId: mid, MD5OfMessageBody: md5b})
 }
 
@@ -346,6 +388,155 @@ func (s *Service) jsonPurgeQueue(w http.ResponseWriter, body []byte, region, req
 	writeJSON1(w, http.StatusOK, struct{}{})
 }
 
+func (s *Service) jsonDeleteQueue(w http.ResponseWriter, body []byte, region, requestID string) {
+	var in jDeleteQueue
+	if err := json.Unmarshal(body, &in); err != nil {
+		writeJSON1Err(w, http.StatusBadRequest, "com.amazonaws.sqs#MalformedInput", err.Error(), requestID)
+		return
+	}
+	name, err := jsonQueueNameFromURL(in.QueueUrl)
+	if err != nil {
+		writeJSON1Err(w, http.StatusBadRequest, "com.amazonaws.sqs#InvalidParameter", "invalid QueueUrl", requestID)
+		return
+	}
+	if err := s.Manager.DeleteQueue(region, name); err != nil {
+		mapManagerErrJSON(w, err, requestID)
+		return
+	}
+	w.Header().Set("x-amzn-RequestId", requestID)
+	writeJSON1(w, http.StatusOK, struct{}{})
+}
+
+func (s *Service) jsonGetQueueAttributes(w http.ResponseWriter, body []byte, region, requestID string) {
+	var in jGetQueueAttributes
+	if err := json.Unmarshal(body, &in); err != nil {
+		writeJSON1Err(w, http.StatusBadRequest, "com.amazonaws.sqs#MalformedInput", err.Error(), requestID)
+		return
+	}
+	name, err := jsonQueueNameFromURL(in.QueueUrl)
+	if err != nil {
+		writeJSON1Err(w, http.StatusBadRequest, "com.amazonaws.sqs#InvalidParameter", "invalid QueueUrl", requestID)
+		return
+	}
+	snap, err := s.Manager.GetQueue(region, name)
+	if err != nil {
+		if errors.Is(err, ErrQueueNotFound) {
+			writeJSON1Err(w, http.StatusBadRequest, "com.amazonaws.sqs#QueueDoesNotExist", "The specified queue does not exist.", requestID)
+			return
+		}
+		mapManagerErrJSON(w, err, requestID)
+		return
+	}
+	attrs := selectQueueAttributes(withQueueARN(region, name, snap.Attributes), in.AttributeNames)
+	w.Header().Set("x-amzn-RequestId", requestID)
+	writeJSON1(w, http.StatusOK, struct {
+		Attributes map[string]string `json:"Attributes"`
+	}{Attributes: attrs})
+}
+
+func (s *Service) jsonSetQueueAttributes(w http.ResponseWriter, body []byte, region, requestID string) {
+	var in jSetQueueAttributes
+	if err := json.Unmarshal(body, &in); err != nil {
+		writeJSON1Err(w, http.StatusBadRequest, "com.amazonaws.sqs#MalformedInput", err.Error(), requestID)
+		return
+	}
+	name, err := jsonQueueNameFromURL(in.QueueUrl)
+	if err != nil {
+		writeJSON1Err(w, http.StatusBadRequest, "com.amazonaws.sqs#InvalidParameter", "invalid QueueUrl", requestID)
+		return
+	}
+	if err := s.Manager.SetQueueAttributes(region, name, in.Attributes); err != nil {
+		if errors.Is(err, ErrQueueNotFound) {
+			writeJSON1Err(w, http.StatusBadRequest, "com.amazonaws.sqs#QueueDoesNotExist", "The specified queue does not exist.", requestID)
+			return
+		}
+		if IsInvalidAttribute(err) {
+			writeJSON1Err(w, http.StatusBadRequest, "com.amazonaws.sqs#InvalidAttributeName", err.Error(), requestID)
+			return
+		}
+		mapManagerErrJSON(w, err, requestID)
+		return
+	}
+	w.Header().Set("x-amzn-RequestId", requestID)
+	writeJSON1(w, http.StatusOK, struct{}{})
+}
+
+func (s *Service) jsonListQueueTags(w http.ResponseWriter, body []byte, region, requestID string) {
+	var in jListQueueTags
+	if err := json.Unmarshal(body, &in); err != nil {
+		writeJSON1Err(w, http.StatusBadRequest, "com.amazonaws.sqs#MalformedInput", err.Error(), requestID)
+		return
+	}
+	name, err := jsonQueueNameFromURL(in.QueueUrl)
+	if err != nil {
+		writeJSON1Err(w, http.StatusBadRequest, "com.amazonaws.sqs#InvalidParameter", "invalid QueueUrl", requestID)
+		return
+	}
+	snap, err := s.Manager.GetQueue(region, name)
+	if err != nil {
+		if errors.Is(err, ErrQueueNotFound) {
+			writeJSON1Err(w, http.StatusBadRequest, "com.amazonaws.sqs#QueueDoesNotExist", "The specified queue does not exist.", requestID)
+			return
+		}
+		mapManagerErrJSON(w, err, requestID)
+		return
+	}
+	tags := snap.Tags
+	if tags == nil {
+		tags = map[string]string{}
+	}
+	w.Header().Set("x-amzn-RequestId", requestID)
+	writeJSON1(w, http.StatusOK, struct {
+		Tags map[string]string `json:"Tags"`
+	}{Tags: tags})
+}
+
+func (s *Service) jsonTagQueue(w http.ResponseWriter, body []byte, region, requestID string) {
+	var in jTagQueue
+	if err := json.Unmarshal(body, &in); err != nil {
+		writeJSON1Err(w, http.StatusBadRequest, "com.amazonaws.sqs#MalformedInput", err.Error(), requestID)
+		return
+	}
+	name, err := jsonQueueNameFromURL(in.QueueUrl)
+	if err != nil {
+		writeJSON1Err(w, http.StatusBadRequest, "com.amazonaws.sqs#InvalidParameter", "invalid QueueUrl", requestID)
+		return
+	}
+	if err := s.Manager.TagQueue(region, name, in.Tags); err != nil {
+		if errors.Is(err, ErrQueueNotFound) {
+			writeJSON1Err(w, http.StatusBadRequest, "com.amazonaws.sqs#QueueDoesNotExist", "The specified queue does not exist.", requestID)
+			return
+		}
+		mapManagerErrJSON(w, err, requestID)
+		return
+	}
+	w.Header().Set("x-amzn-RequestId", requestID)
+	writeJSON1(w, http.StatusOK, struct{}{})
+}
+
+func (s *Service) jsonUntagQueue(w http.ResponseWriter, body []byte, region, requestID string) {
+	var in jUntagQueue
+	if err := json.Unmarshal(body, &in); err != nil {
+		writeJSON1Err(w, http.StatusBadRequest, "com.amazonaws.sqs#MalformedInput", err.Error(), requestID)
+		return
+	}
+	name, err := jsonQueueNameFromURL(in.QueueUrl)
+	if err != nil {
+		writeJSON1Err(w, http.StatusBadRequest, "com.amazonaws.sqs#InvalidParameter", "invalid QueueUrl", requestID)
+		return
+	}
+	if err := s.Manager.UntagQueue(region, name, in.TagKeys); err != nil {
+		if errors.Is(err, ErrQueueNotFound) {
+			writeJSON1Err(w, http.StatusBadRequest, "com.amazonaws.sqs#QueueDoesNotExist", "The specified queue does not exist.", requestID)
+			return
+		}
+		mapManagerErrJSON(w, err, requestID)
+		return
+	}
+	w.Header().Set("x-amzn-RequestId", requestID)
+	writeJSON1(w, http.StatusOK, struct{}{})
+}
+
 func jsonQueueNameFromURL(queueURL string) (string, error) {
 	u, err := url.Parse(queueURL)
 	if err != nil {
@@ -395,7 +586,32 @@ func writeJSON1Err(w http.ResponseWriter, status int, typeURI, message, requestI
 		// e.g. com.amazonaws.sqs#InvalidAction
 		w.Header().Set("x-amzn-ErrorType", typeURI)
 	}
+	// SQS JSON is awsQueryCompatible: SDK ErrorCode() comes from this header
+	// (e.g. AWS.SimpleQueueService.NonExistentQueue), which Terraform matches.
+	w.Header().Set("x-amzn-query-error", jsonQueryErrorHeader(typeURI, status))
 	w.Header().Set("Content-Type", contentTypeAmzJSON1+"; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(json1Err{Type: typeURI, Message: message, RequestId: requestID})
+}
+
+func jsonQueryErrorHeader(typeURI string, status int) string {
+	name := typeURI
+	if i := strings.LastIndex(typeURI, "#"); i >= 0 {
+		name = typeURI[i+1:]
+	}
+	code := name
+	switch name {
+	case "QueueDoesNotExist":
+		code = "AWS.SimpleQueueService.NonExistentQueue"
+	case "QueueDeletedRecently":
+		code = "AWS.SimpleQueueService.QueueDeletedRecently"
+	}
+	fault := "Sender"
+	if status >= 500 {
+		fault = "Receiver"
+	}
+	if code == "" {
+		code = "InternalError"
+	}
+	return code + ";" + fault
 }

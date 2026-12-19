@@ -105,8 +105,98 @@ func TestService_GetParameter_SecureString_requiresDecryption(t *testing.T) {
 func TestService_unknownOperation(t *testing.T) {
 	sv := New(paramstore.NewStore(), testParamCSV(t))
 	rr := httptest.NewRecorder()
-	sv.Handle(rr, httptest.NewRequest(http.MethodPost, "/", nil), "DescribeParameters", nil)
+	sv.Handle(rr, httptest.NewRequest(http.MethodPost, "/", nil), "GetParameters", nil)
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("status %d", rr.Code)
+	}
+}
+
+func TestService_terraformParameterLifecycle(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "p.csv")
+	st := paramstore.NewStore()
+	sv := New(st, p)
+	ctx := awsserver.WithSigningRegion(context.Background(), "us-east-1")
+
+	create := `{"Name":"/tf/param","Value":"one","Type":"String","Description":"demo","Tags":[{"Key":"owner","Value":"tf"}]}`
+	rr := httptest.NewRecorder()
+	sv.Handle(rr, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx), "PutParameter", []byte(create))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("put: %d %s", rr.Code, rr.Body.String())
+	}
+
+	rr = httptest.NewRecorder()
+	sv.Handle(rr, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx), "GetParameter", []byte(`{"Name":"/tf/param","WithDecryption":true}`))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("get: %d %s", rr.Code, rr.Body.String())
+	}
+
+	rr = httptest.NewRecorder()
+	sv.Handle(rr, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx), "DescribeParameters", []byte(`{"ParameterFilters":[{"Key":"Name","Option":"Equals","Values":["/tf/param"]}]}`))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("describe: %d %s", rr.Code, rr.Body.String())
+	}
+	var desc struct {
+		Parameters []struct {
+			Name        string
+			Description string
+			Tier        string
+			DataType    string
+		} `json:"Parameters"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &desc); err != nil {
+		t.Fatal(err)
+	}
+	if len(desc.Parameters) != 1 || desc.Parameters[0].Description != "demo" || desc.Parameters[0].Tier != "Standard" {
+		t.Fatalf("describe out %+v", desc)
+	}
+
+	rr = httptest.NewRecorder()
+	sv.Handle(rr, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx), "ListTagsForResource", []byte(`{"ResourceType":"Parameter","ResourceId":"/tf/param"}`))
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"owner"`) {
+		t.Fatalf("list tags: %d %s", rr.Code, rr.Body.String())
+	}
+
+	rr = httptest.NewRecorder()
+	sv.Handle(rr, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx), "AddTagsToResource", []byte(`{"ResourceType":"Parameter","ResourceId":"/tf/param","Tags":[{"Key":"env","Value":"dev"}]}`))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("add tags: %d %s", rr.Code, rr.Body.String())
+	}
+
+	rr = httptest.NewRecorder()
+	sv.Handle(rr, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx), "RemoveTagsFromResource", []byte(`{"ResourceType":"Parameter","ResourceId":"/tf/param","TagKeys":["owner"]}`))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("remove tags: %d %s", rr.Code, rr.Body.String())
+	}
+
+	rr = httptest.NewRecorder()
+	sv.Handle(rr, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx), "PutParameter", []byte(`{"Name":"/tf/param","Value":"two","Type":"String","Overwrite":true}`))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("overwrite: %d %s", rr.Code, rr.Body.String())
+	}
+	rec := st.LookupInRegion("/tf/param", "us-east-1")
+	if rec == nil || rec.Value != "two" || rec.Tags["env"] != "dev" || rec.Description != "demo" {
+		t.Fatalf("after overwrite %#v", rec)
+	}
+
+	rr = httptest.NewRecorder()
+	sv.Handle(rr, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx), "DeleteParameter", []byte(`{"Name":"/tf/param"}`))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("delete: %d %s", rr.Code, rr.Body.String())
+	}
+	if st.LookupInRegion("/tf/param", "us-east-1") != nil {
+		t.Fatal("parameter still present")
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "/tf/param") {
+		t.Fatalf("csv still has parameter: %s", b)
+	}
+
+	rr = httptest.NewRecorder()
+	sv.Handle(rr, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx), "DeleteParameter", []byte(`{"Name":"/tf/param"}`))
+	if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "ParameterNotFound") {
+		t.Fatalf("missing delete: %d %s", rr.Code, rr.Body.String())
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 	"github.com/christian/twister/internal/secretstore"
 	"github.com/christian/twister/internal/sqs"
 	"github.com/christian/twister/internal/ssm"
+	"github.com/christian/twister/internal/sts"
 )
 
 // sqsSink implements s3buckets.S3EventSink for S3 → SQS notifications.
@@ -82,7 +84,34 @@ func main() {
 	}
 	ec2Catalog := getenvFirst([]string{"TWISTER_EC2_AMI_CATALOG"}, config.ResolveWithDataPath(dataPath, cfg.EC2AmiCatalog))
 	ec2Public := strings.TrimSpace(os.Getenv("TWISTER_EC2_PUBLIC_HOST"))
-	ec2Svc, err := ec2.NewService(ec2Root, ec2Catalog, ec2Public)
+
+	ec2AddHost := strings.TrimSpace(getenvFirst([]string{"TWISTER_EC2_DOCKER_ADD_HOST"}, cfg.EC2DockerAddHost))
+	if strings.EqualFold(ec2AddHost, "none") {
+		ec2AddHost = "none"
+	} else if ec2AddHost == "" {
+		ec2AddHost = "host.docker.internal:host-gateway"
+	}
+
+	ec2ContainerEP := strings.TrimSpace(getenvFirst([]string{"TWISTER_EC2_CONTAINER_ENDPOINT_URL"}, cfg.EC2ContainerTwisterEndpoint))
+	if strings.EqualFold(ec2ContainerEP, "none") {
+		ec2ContainerEP = "none"
+	} else if ec2ContainerEP == "" {
+		ec2ContainerEP = "http://host.docker.internal:" + config.ListenPort(cfg.ListenAddress)
+	}
+
+	var ec2ExtraEnv map[string]string
+	if cfg.EC2ContainerExtraEnv != nil {
+		ec2ExtraEnv = maps.Clone(cfg.EC2ContainerExtraEnv)
+	}
+
+	ec2Svc, err := ec2.NewService(ec2.ServiceConfig{
+		DataRoot:                 ec2Root,
+		CatalogPath:              ec2Catalog,
+		PublicHost:               ec2Public,
+		DockerAddHost:            ec2AddHost,
+		ContainerTwisterEndpoint: ec2ContainerEP,
+		ContainerExtraEnv:        ec2ExtraEnv,
+	})
 	if err != nil {
 		log.Fatalf("ec2 service: %v", err)
 	}
@@ -126,12 +155,14 @@ func main() {
 	}
 	fmt.Fprintf(os.Stdout, "Twister pid %d (also written to %s)\n", pid, pidLogPath)
 
-	router, err := awsserver.NewRouter(provider, iam.New(provider), secretsmanager.New(data, secretsCSVPath), ssm.New(pstore, parametersCSVPath), lambdaSvc)
+	iamSvc := iam.New(provider)
+	router, err := awsserver.NewRouter(provider, iamSvc, secretsmanager.New(data, secretsCSVPath), ssm.New(pstore, parametersCSVPath), lambdaSvc)
 	if err != nil {
 		log.Fatal(err)
 	}
 	router.SQS = sqsSvc
 	router.EC2 = ec2Svc
+	router.STS = sts.New()
 
 	log.Printf("Twister listening on %s (dataPath=%q, s3Root=%q, sqsRoot=%q, lambdaRoot=%q, ec2Root=%q, %d secrets, %d parameters, %d access keys; secrets CSV %s, parameters CSV %s, creds %s)", cfg.ListenAddress, dataPath, s3Root, sqsRoot, lambdaRoot, ec2Root, data.Count(), pstore.Count(), provider.AccessKeyCount(), secretsCSVPath, parametersCSVPath, credPath)
 
@@ -144,6 +175,7 @@ func main() {
 		ParametersCSVPath:  parametersCSVPath,
 		ParametersJSONPath: parametersPath,
 		EC2:                ec2Svc,
+		IAM:                iamSvc,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", awsserver.Health)
@@ -152,6 +184,7 @@ func main() {
 		Provider:          provider,
 		S3:                s3mgr,
 		API:               router,
+		Lambda:            lambdaSvc,
 		MaxS3PutBodyBytes: cfg.S3MaxPutBodyBytes,
 	})
 

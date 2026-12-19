@@ -79,6 +79,18 @@ func (s *Service) Handle(w http.ResponseWriter, r *http.Request, region string, 
 		s.deleteMessage(w, q, region, requestID)
 	case "PurgeQueue":
 		s.purgeQueue(w, q, region, requestID)
+	case "DeleteQueue":
+		s.deleteQueue(w, q, region, requestID)
+	case "GetQueueAttributes":
+		s.getQueueAttributes(w, q, region, requestID)
+	case "SetQueueAttributes":
+		s.setQueueAttributes(w, q, region, requestID)
+	case "ListQueueTags":
+		s.listQueueTags(w, q, region, requestID)
+	case "TagQueue":
+		s.tagQueue(w, q, region, requestID)
+	case "UntagQueue":
+		s.untagQueue(w, q, region, requestID)
 	case "":
 		writeXMLErr(w, http.StatusBadRequest, "InvalidParameter", "Action is required", requestID)
 	default:
@@ -124,7 +136,7 @@ func (s *Service) createQueue(w http.ResponseWriter, r *http.Request, q url.Valu
 		writeXMLErr(w, http.StatusBadRequest, "InvalidParameter", "Invalid queue name", requestID)
 		return
 	}
-	if err := s.Manager.CreateQueue(region, name); err != nil {
+	if err := s.Manager.CreateQueueWith(region, name, parseNameValueAttrs(q, "Attribute"), parseKeyValueTags(q, "Tag")); err != nil {
 		mapManagerErr(w, err, requestID)
 		return
 	}
@@ -298,6 +310,163 @@ func (s *Service) deleteMessage(w http.ResponseWriter, q url.Values, region, req
 	s.writeDeleteMessage(w, requestID)
 }
 
+func queueNameFromFormURL(q url.Values) (string, error) {
+	qu := q.Get("QueueUrl")
+	if qu == "" {
+		return "", errors.New("QueueUrl is required")
+	}
+	name, err := parseQueueNameFromQueueURL(qu)
+	if err != nil {
+		return "", err
+	}
+	if unesc, e := url.PathUnescape(name); e == nil {
+		name = unesc
+	}
+	if !IsValidQueueName(name) {
+		return "", errors.New("invalid queue name in QueueUrl")
+	}
+	return name, nil
+}
+
+func (s *Service) deleteQueue(w http.ResponseWriter, q url.Values, region, requestID string) {
+	name, err := queueNameFromFormURL(q)
+	if err != nil {
+		writeXMLErr(w, http.StatusBadRequest, "InvalidParameter", err.Error(), requestID)
+		return
+	}
+	if err := s.Manager.DeleteQueue(region, name); err != nil {
+		mapManagerErr(w, err, requestID)
+		return
+	}
+	writeXMLResponse(w, &deleteQueueResponse{
+		XMLName:          xml.Name{Local: "DeleteQueueResponse"},
+		Xmlns:            sqsXMLNS,
+		ResponseMetadata: responseMetadata{RequestId: requestID},
+	})
+}
+
+func (s *Service) getQueueAttributes(w http.ResponseWriter, q url.Values, region, requestID string) {
+	name, err := queueNameFromFormURL(q)
+	if err != nil {
+		writeXMLErr(w, http.StatusBadRequest, "InvalidParameter", err.Error(), requestID)
+		return
+	}
+	snap, err := s.Manager.GetQueue(region, name)
+	if err != nil {
+		if errors.Is(err, ErrQueueNotFound) {
+			writeXMLErr(w, http.StatusBadRequest, "AWS.SimpleQueueService.NonExistentQueue", "The specified queue does not exist.", requestID)
+			return
+		}
+		mapManagerErr(w, err, requestID)
+		return
+	}
+	attrs := selectQueueAttributes(withQueueARN(region, name, snap.Attributes), parseIndexedValues(q, "AttributeName"))
+	var items []sqsAttrXML
+	for k, v := range attrs {
+		items = append(items, sqsAttrXML{Name: k, Value: v})
+	}
+	writeXMLResponse(w, &getQueueAttributesResponse{
+		XMLName:                  xml.Name{Local: "GetQueueAttributesResponse"},
+		Xmlns:                    sqsXMLNS,
+		GetQueueAttributesResult: getQueueAttributesResult{Attributes: items},
+		ResponseMetadata:         responseMetadata{RequestId: requestID},
+	})
+}
+
+func (s *Service) setQueueAttributes(w http.ResponseWriter, q url.Values, region, requestID string) {
+	name, err := queueNameFromFormURL(q)
+	if err != nil {
+		writeXMLErr(w, http.StatusBadRequest, "InvalidParameter", err.Error(), requestID)
+		return
+	}
+	if err := s.Manager.SetQueueAttributes(region, name, parseNameValueAttrs(q, "Attribute")); err != nil {
+		if errors.Is(err, ErrQueueNotFound) {
+			writeXMLErr(w, http.StatusBadRequest, "AWS.SimpleQueueService.NonExistentQueue", "The specified queue does not exist.", requestID)
+			return
+		}
+		if IsInvalidAttribute(err) {
+			writeXMLErr(w, http.StatusBadRequest, "InvalidAttributeName", err.Error(), requestID)
+			return
+		}
+		mapManagerErr(w, err, requestID)
+		return
+	}
+	writeXMLResponse(w, &setQueueAttributesResponse{
+		XMLName:          xml.Name{Local: "SetQueueAttributesResponse"},
+		Xmlns:            sqsXMLNS,
+		ResponseMetadata: responseMetadata{RequestId: requestID},
+	})
+}
+
+func (s *Service) listQueueTags(w http.ResponseWriter, q url.Values, region, requestID string) {
+	name, err := queueNameFromFormURL(q)
+	if err != nil {
+		writeXMLErr(w, http.StatusBadRequest, "InvalidParameter", err.Error(), requestID)
+		return
+	}
+	snap, err := s.Manager.GetQueue(region, name)
+	if err != nil {
+		if errors.Is(err, ErrQueueNotFound) {
+			writeXMLErr(w, http.StatusBadRequest, "AWS.SimpleQueueService.NonExistentQueue", "The specified queue does not exist.", requestID)
+			return
+		}
+		mapManagerErr(w, err, requestID)
+		return
+	}
+	var tags []sqsTagXML
+	for k, v := range snap.Tags {
+		tags = append(tags, sqsTagXML{Key: k, Value: v})
+	}
+	writeXMLResponse(w, &listQueueTagsResponse{
+		XMLName:             xml.Name{Local: "ListQueueTagsResponse"},
+		Xmlns:               sqsXMLNS,
+		ListQueueTagsResult: listQueueTagsResult{Tags: tags},
+		ResponseMetadata:    responseMetadata{RequestId: requestID},
+	})
+}
+
+func (s *Service) tagQueue(w http.ResponseWriter, q url.Values, region, requestID string) {
+	name, err := queueNameFromFormURL(q)
+	if err != nil {
+		writeXMLErr(w, http.StatusBadRequest, "InvalidParameter", err.Error(), requestID)
+		return
+	}
+	if err := s.Manager.TagQueue(region, name, parseKeyValueTags(q, "Tag")); err != nil {
+		if errors.Is(err, ErrQueueNotFound) {
+			writeXMLErr(w, http.StatusBadRequest, "AWS.SimpleQueueService.NonExistentQueue", "The specified queue does not exist.", requestID)
+			return
+		}
+		mapManagerErr(w, err, requestID)
+		return
+	}
+	writeXMLResponse(w, &tagQueueResponse{
+		XMLName:          xml.Name{Local: "TagQueueResponse"},
+		Xmlns:            sqsXMLNS,
+		ResponseMetadata: responseMetadata{RequestId: requestID},
+	})
+}
+
+func (s *Service) untagQueue(w http.ResponseWriter, q url.Values, region, requestID string) {
+	name, err := queueNameFromFormURL(q)
+	if err != nil {
+		writeXMLErr(w, http.StatusBadRequest, "InvalidParameter", err.Error(), requestID)
+		return
+	}
+	if err := s.Manager.UntagQueue(region, name, parseIndexedValues(q, "TagKey")); err != nil {
+		if errors.Is(err, ErrQueueNotFound) {
+			writeXMLErr(w, http.StatusBadRequest, "AWS.SimpleQueueService.NonExistentQueue", "The specified queue does not exist.", requestID)
+			return
+		}
+		mapManagerErr(w, err, requestID)
+		return
+	}
+	writeXMLResponse(w, &untagQueueResponse{
+		XMLName:          xml.Name{Local: "UntagQueueResponse"},
+		Xmlns:            sqsXMLNS,
+		ResponseMetadata: responseMetadata{RequestId: requestID},
+	})
+}
+
 func (s *Service) purgeQueue(w http.ResponseWriter, q url.Values, region, requestID string) {
 	qu := q.Get("QueueUrl")
 	if qu == "" {
@@ -379,8 +548,8 @@ type getQueueUrlResponse struct {
 }
 
 type listQueuesResponse struct {
-	XMLName         xml.Name          `xml:"ListQueuesResponse"`
-	Xmlns           string            `xml:"xmlns,attr"`
+	XMLName          xml.Name         `xml:"ListQueuesResponse"`
+	Xmlns            string           `xml:"xmlns,attr"`
 	ListQueuesResult listQueuesResult `xml:"ListQueuesResult"`
 	ResponseMetadata responseMetadata `xml:"ResponseMetadata"`
 }
@@ -391,8 +560,8 @@ type listQueuesResult struct {
 
 func (s *Service) writeListQueues(w http.ResponseWriter, urls []string, requestID string) {
 	t := listQueuesResponse{
-		XMLName:         xml.Name{Local: "ListQueuesResponse"},
-		Xmlns:           sqsXMLNS,
+		XMLName:          xml.Name{Local: "ListQueuesResponse"},
+		Xmlns:            sqsXMLNS,
 		ListQueuesResult: listQueuesResult{QueueUrl: urls},
 		ResponseMetadata: responseMetadata{RequestId: requestID},
 	}
@@ -400,8 +569,8 @@ func (s *Service) writeListQueues(w http.ResponseWriter, urls []string, requestI
 }
 
 type sendMessageResponse struct {
-	XMLName          xml.Name         `xml:"SendMessageResponse"`
-	Xmlns            string           `xml:"xmlns,attr"`
+	XMLName           xml.Name `xml:"SendMessageResponse"`
+	Xmlns             string   `xml:"xmlns,attr"`
 	SendMessageResult struct {
 		MessageId        string `xml:"MessageId"`
 		MD5OfMessageBody string `xml:"MD5OfMessageBody"`
@@ -418,10 +587,10 @@ func (s *Service) writeSendMessage(w http.ResponseWriter, messageID, md5b, reque
 }
 
 type receiveMessageResponse struct {
-	XMLName              xml.Name              `xml:"ReceiveMessageResponse"`
-	Xmlns                string                `xml:"xmlns,attr"`
-	ReceiveMessageResult *receiveResultInner  `xml:"ReceiveMessageResult,omitempty"`
-	ResponseMetadata     responseMetadata     `xml:"ResponseMetadata"`
+	XMLName              xml.Name            `xml:"ReceiveMessageResponse"`
+	Xmlns                string              `xml:"xmlns,attr"`
+	ReceiveMessageResult *receiveResultInner `xml:"ReceiveMessageResult,omitempty"`
+	ResponseMetadata     responseMetadata    `xml:"ResponseMetadata"`
 }
 
 type receiveResultInner struct {
@@ -429,10 +598,10 @@ type receiveResultInner struct {
 }
 
 type rxMsg struct {
-	MessageId      string `xml:"MessageId"`
-	ReceiptHandle  string `xml:"ReceiptHandle"`
-	MD5OfBody      string `xml:"MD5OfBody"`
-	Body           string `xml:"Body"`
+	MessageId     string `xml:"MessageId"`
+	ReceiptHandle string `xml:"ReceiptHandle"`
+	MD5OfBody     string `xml:"MD5OfBody"`
+	Body          string `xml:"Body"`
 }
 
 func (s *Service) writeReceiveMessage(w http.ResponseWriter, msgs []Message, requestID string) {
@@ -474,6 +643,62 @@ type purgeQueueResponse struct {
 func (s *Service) writePurgeQueue(w http.ResponseWriter, requestID string) {
 	t := purgeQueueResponse{XMLName: xml.Name{Local: "PurgeQueueResponse"}, Xmlns: sqsXMLNS, ResponseMetadata: responseMetadata{RequestId: requestID}}
 	writeXMLResponse(w, &t)
+}
+
+type deleteQueueResponse struct {
+	XMLName          xml.Name         `xml:"DeleteQueueResponse"`
+	Xmlns            string           `xml:"xmlns,attr"`
+	ResponseMetadata responseMetadata `xml:"ResponseMetadata"`
+}
+
+type sqsAttrXML struct {
+	Name  string `xml:"Name"`
+	Value string `xml:"Value"`
+}
+
+type getQueueAttributesResult struct {
+	Attributes []sqsAttrXML `xml:"Attribute"`
+}
+
+type getQueueAttributesResponse struct {
+	XMLName                  xml.Name                 `xml:"GetQueueAttributesResponse"`
+	Xmlns                    string                   `xml:"xmlns,attr"`
+	GetQueueAttributesResult getQueueAttributesResult `xml:"GetQueueAttributesResult"`
+	ResponseMetadata         responseMetadata         `xml:"ResponseMetadata"`
+}
+
+type setQueueAttributesResponse struct {
+	XMLName          xml.Name         `xml:"SetQueueAttributesResponse"`
+	Xmlns            string           `xml:"xmlns,attr"`
+	ResponseMetadata responseMetadata `xml:"ResponseMetadata"`
+}
+
+type sqsTagXML struct {
+	Key   string `xml:"Key"`
+	Value string `xml:"Value"`
+}
+
+type listQueueTagsResult struct {
+	Tags []sqsTagXML `xml:"Tag"`
+}
+
+type listQueueTagsResponse struct {
+	XMLName             xml.Name            `xml:"ListQueueTagsResponse"`
+	Xmlns               string              `xml:"xmlns,attr"`
+	ListQueueTagsResult listQueueTagsResult `xml:"ListQueueTagsResult"`
+	ResponseMetadata    responseMetadata    `xml:"ResponseMetadata"`
+}
+
+type tagQueueResponse struct {
+	XMLName          xml.Name         `xml:"TagQueueResponse"`
+	Xmlns            string           `xml:"xmlns,attr"`
+	ResponseMetadata responseMetadata `xml:"ResponseMetadata"`
+}
+
+type untagQueueResponse struct {
+	XMLName          xml.Name         `xml:"UntagQueueResponse"`
+	Xmlns            string           `xml:"xmlns,attr"`
+	ResponseMetadata responseMetadata `xml:"ResponseMetadata"`
 }
 
 func writeXMLResponse(w http.ResponseWriter, v interface{}) {

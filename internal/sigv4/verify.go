@@ -63,10 +63,7 @@ func Verify(r *http.Request, body []byte, allowedSecrets map[string]string, now 
 
 	hdrs := headerMap(r)
 	method := r.Method
-	path := r.URL.EscapedPath()
-	if path == "" {
-		path = "/"
-	}
+	path := canonicalPath(r.URL.EscapedPath(), signingService)
 	query := canonicalQueryV4(r.URL.Query())
 
 	cr := canonicalRequest(method, path, query, signedNames, hdrs, payloadHash)
@@ -156,7 +153,7 @@ func parseCredentialScope(credential string) (accessKey, dateStamp, region, serv
 
 func isAllowedSigningService(s string) bool {
 	switch s {
-	case "secretsmanager", "iam", "ssm", "s3", "sqs", "lambda", "ec2":
+	case "secretsmanager", "iam", "ssm", "s3", "s3-control", "sqs", "lambda", "ec2", "sts":
 		return true
 	default:
 		return false

@@ -6,6 +6,7 @@ import (
 
 	"github.com/christian/twister/internal/credentials"
 	"github.com/christian/twister/internal/ec2"
+	"github.com/christian/twister/internal/iam"
 	"github.com/christian/twister/internal/paramstore"
 	"github.com/christian/twister/internal/secretstore"
 )
@@ -22,6 +23,8 @@ type Refresher struct {
 	ParametersJSONPath string
 	// EC2, if set, reloads EC2 state.json on /refresh.
 	EC2 *ec2.Service
+	// IAM, if set, reloads iam.json after credentials.
+	IAM *iam.Service
 }
 
 // RefreshResponse is returned as JSON on success.
@@ -52,6 +55,12 @@ func (rf *Refresher) Refresh(w http.ResponseWriter, r *http.Request) {
 	if err := rf.Provider.ReloadFromFile(); err != nil {
 		WriteJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "message": err.Error()})
 		return
+	}
+	if rf.IAM != nil {
+		if err := rf.IAM.Reload(); err != nil {
+			WriteJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "message": err.Error()})
+			return
+		}
 	}
 	if err := rf.Store.ReloadFromFiles(rf.SecretsCSVPath, rf.SecretsJSONPath); err != nil {
 		WriteJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "message": err.Error()})

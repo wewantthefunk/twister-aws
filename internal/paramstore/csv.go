@@ -2,11 +2,35 @@ package paramstore
 
 import (
 	"encoding/csv"
+	"encoding/json"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 )
+
+func parseTagsCSV(raw string) map[string]string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var tags map[string]string
+	if err := json.Unmarshal([]byte(raw), &tags); err != nil {
+		return nil
+	}
+	return tags
+}
+
+func formatTagsCSV(tags map[string]string) string {
+	if len(tags) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(tags)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
 
 // LoadParametersCSV loads parameters from a CSV file. Header is optional; columns
 // (case-insensitive, underscores allowed): name, region, value, type, version, lastModified.
@@ -65,12 +89,18 @@ func LoadParametersCSV(path string, store *Store) error {
 			}
 		}
 		store.putLocked(&ParameterRecord{
-			Region:       NormalizeRegion(region),
-			Name:         name,
-			Type:         rtype,
-			Value:        val,
-			Version:      ver,
-			LastModified: mod,
+			Region:         NormalizeRegion(region),
+			Name:           name,
+			Type:           rtype,
+			Value:          val,
+			Version:        ver,
+			LastModified:   mod,
+			Description:    getCol(row, header, "description"),
+			DataType:       getCol(row, header, "dataType"),
+			Tier:           getCol(row, header, "tier"),
+			AllowedPattern: getCol(row, header, "allowedPattern"),
+			KeyID:          getCol(row, header, "keyId"),
+			Tags:           parseTagsCSV(getCol(row, header, "tags")),
 		})
 	}
 	return nil

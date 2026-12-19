@@ -13,9 +13,13 @@ type Catalog struct {
 
 // AMIEntry describes how to start a container for an AMI id.
 type AMIEntry struct {
-	DockerImage string   `json:"dockerImage"`
-	Command     []string `json:"command"`
-	DefaultUser string   `json:"defaultUser"`
+	DockerImage string `json:"dockerImage"`
+	// Entrypoint is passed to docker run --entrypoint (executable only). Use it when the
+	// image sets ENTRYPOINT (e.g. amazon/aws-cli uses aws); then Command is argv for that entrypoint.
+	Entrypoint  string            `json:"entrypoint"`
+	Command     []string          `json:"command"`
+	DefaultUser string            `json:"defaultUser"`
+	Env         map[string]string `json:"env"`
 }
 
 // ReadCatalog loads an AMI catalog from path. Missing file returns empty catalog (no AMIs).

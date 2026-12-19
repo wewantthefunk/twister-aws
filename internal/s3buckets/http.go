@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -27,6 +28,7 @@ func WriteRESTError(w http.ResponseWriter, code int, awsCode, message string) {
 		message = awsCode
 	}
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+	w.Header().Set("x-amz-error-code", awsCode)
 	w.WriteHeader(code)
 	enc := xml.NewEncoder(w)
 	enc.Indent("", "  ")
@@ -57,23 +59,10 @@ func (m *Manager) HandleS3REST(w http.ResponseWriter, r *http.Request, region st
 	switch r.Method {
 	case http.MethodPut:
 		if key == "" {
-			if isNotificationSubrequest(r) {
-				m.putBucketNotification(w, r, region, bucket, putBody)
+			if m.handleBucketPUT(w, r, region, bucket, putBody) {
 				return
 			}
-			err := m.CreateBucket(region, bucket)
-			switch {
-			case err == nil:
-				w.WriteHeader(http.StatusOK)
-			case errors.Is(err, ErrInvalidRegion):
-				WriteRESTError(w, http.StatusBadRequest, "InvalidRequest", "The region is not valid.")
-			case errors.Is(err, ErrInvalidBucketName):
-				WriteRESTError(w, http.StatusBadRequest, "InvalidBucketName", "The specified bucket is not valid.")
-			case errors.Is(err, ErrBucketAlreadyExists):
-				WriteRESTError(w, http.StatusConflict, "BucketAlreadyOwnedByYou", "Your previous request to create the named bucket succeeded and you already own it.")
-			default:
-				WriteRESTError(w, http.StatusInternalServerError, "InternalError", err.Error())
-			}
+			m.createBucketFromRequest(w, r, region, bucket, putBody)
 			return
 		}
 		err := m.PutObject(region, bucket, key, putBody)
@@ -94,6 +83,9 @@ func (m *Manager) HandleS3REST(w http.ResponseWriter, r *http.Request, region st
 
 	case http.MethodDelete:
 		if key == "" {
+			if m.handleBucketDELETE(w, r, region, bucket) {
+				return
+			}
 			err := m.DeleteBucket(region, bucket)
 			switch {
 			case err == nil:
@@ -128,11 +120,14 @@ func (m *Manager) HandleS3REST(w http.ResponseWriter, r *http.Request, region st
 
 	case http.MethodGet, http.MethodHead:
 		if key == "" {
+			if r.Method == http.MethodHead && !hasQuery(r.URL.Query(), "list-type") && len(bucketLevelQueryKeys(r.URL.Query())) == 0 {
+				m.handleBucketHEAD(w, region, bucket)
+				return
+			}
+			if r.Method == http.MethodGet && m.handleBucketGET(w, r, region, bucket) {
+				return
+			}
 			if isNotificationSubrequest(r) {
-				if r.Method == http.MethodGet {
-					m.getBucketNotification(w, region, bucket)
-					return
-				}
 				WriteRESTError(w, http.StatusMethodNotAllowed, "MethodNotAllowed", "A HEAD request was specified, but this cannot be used on this resource.")
 				return
 			}
@@ -253,6 +248,17 @@ func md5File(path string) ([]byte, error) {
 
 // parseS3Path splits path-style URL /bucket or /bucket/object/key into bucket and object key.
 // A single segment is bucket-only (key == ""). More segments: first is bucket, rest joined with "/".
+func bucketLevelQueryKeys(q url.Values) []string {
+	var keys []string
+	for k := range q {
+		if strings.EqualFold(k, "x-id") {
+			continue
+		}
+		keys = append(keys, k)
+	}
+	return keys
+}
+
 func parseS3Path(p string) (bucket, key string, err error) {
 	if p == "" {
 		return "", "", fmt.Errorf("empty path")
@@ -260,6 +266,10 @@ func parseS3Path(p string) (bucket, key string, err error) {
 	if p[0] != '/' {
 		return "", "", fmt.Errorf("path must be absolute")
 	}
+	return parseS3PathRest(p)
+}
+
+func parseS3PathRest(p string) (bucket, key string, err error) {
 	p = strings.Trim(p, "/")
 	if p == "" {
 		return "", "", fmt.Errorf("missing bucket name")

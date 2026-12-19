@@ -160,3 +160,99 @@ func TestNewKeyPair_distinct(t *testing.T) {
 		t.Fatal("expected different access keys (collision astronomically rare)")
 	}
 }
+
+func iamCall(t *testing.T, svc *Service, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	rr := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
+	svc.Handle(rr, r, []byte(body), "rid")
+	return rr
+}
+
+func TestHandle_IAMUserAndAccessKeyLifecycle(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "credentials.csv")
+	if err := os.WriteFile(p, []byte("access_key_id,secret_access_key\ntest,testsecret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prov, err := credentials.FromFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := New(prov)
+
+	rr := iamCall(t, svc, "Action=CreateUser&Version=2010-05-08&UserName=tf-user&Path=/&Tags.member.1.Key=owner&Tags.member.1.Value=tf")
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "<UserName>tf-user</UserName>") {
+		t.Fatalf("create user: %d %s", rr.Code, rr.Body.String())
+	}
+
+	rr = iamCall(t, svc, "Action=GetUser&Version=2010-05-08&UserName=tf-user")
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "arn:aws:iam::000000000000:user/tf-user") {
+		t.Fatalf("get user: %d %s", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), "<Key>owner</Key>") {
+		t.Fatalf("get user tags: %s", rr.Body.String())
+	}
+
+	rr = iamCall(t, svc, "Action=ListUserTags&Version=2010-05-08&UserName=tf-user")
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "<Key>owner</Key>") {
+		t.Fatalf("list tags: %d %s", rr.Code, rr.Body.String())
+	}
+
+	rr = iamCall(t, svc, "Action=CreateAccessKey&Version=2010-05-08&UserName=tf-user")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("create key: %d %s", rr.Code, rr.Body.String())
+	}
+	var created struct {
+		Inner struct {
+			AK struct {
+				ID     string `xml:"AccessKeyId"`
+				Secret string `xml:"SecretAccessKey"`
+			} `xml:"AccessKey"`
+		} `xml:"CreateAccessKeyResult"`
+	}
+	if err := xml.Unmarshal(rr.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Inner.AK.ID == "" || created.Inner.AK.Secret == "" {
+		t.Fatal("missing key material")
+	}
+
+	rr = iamCall(t, svc, "Action=ListAccessKeys&Version=2010-05-08&UserName=tf-user")
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), created.Inner.AK.ID) {
+		t.Fatalf("list keys: %d %s", rr.Code, rr.Body.String())
+	}
+
+	rr = iamCall(t, svc, "Action=UpdateAccessKey&Version=2010-05-08&UserName=tf-user&AccessKeyId="+created.Inner.AK.ID+"&Status=Inactive")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("update key: %d %s", rr.Code, rr.Body.String())
+	}
+
+	rr = iamCall(t, svc, "Action=ListGroupsForUser&Version=2010-05-08&UserName=tf-user")
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "<IsTruncated>false</IsTruncated>") {
+		t.Fatalf("groups: %d %s", rr.Code, rr.Body.String())
+	}
+
+	rr = iamCall(t, svc, "Action=DeleteUser&Version=2010-05-08&UserName=tf-user")
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("delete user with key: %d %s", rr.Code, rr.Body.String())
+	}
+
+	rr = iamCall(t, svc, "Action=DeleteAccessKey&Version=2010-05-08&UserName=tf-user&AccessKeyId="+created.Inner.AK.ID)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("delete key: %d %s", rr.Code, rr.Body.String())
+	}
+	if _, ok := prov.Allowlist()[created.Inner.AK.ID]; ok {
+		t.Fatal("deleted key still allowlisted")
+	}
+
+	rr = iamCall(t, svc, "Action=DeleteUser&Version=2010-05-08&UserName=tf-user")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("delete user: %d %s", rr.Code, rr.Body.String())
+	}
+	rr = iamCall(t, svc, "Action=GetUser&Version=2010-05-08&UserName=tf-user")
+	if rr.Code != http.StatusNotFound || !strings.Contains(rr.Body.String(), "NoSuchEntity") {
+		t.Fatalf("missing user: %d %s", rr.Code, rr.Body.String())
+	}
+}

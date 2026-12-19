@@ -13,11 +13,14 @@ import (
 
 // EventSourceMapping is a row compatible with a subset of AWS event source mapping.
 type EventSourceMapping struct {
-	UUID             string `json:"UUID"`
-	EventSourceArn   string `json:"EventSourceArn"`
-	FunctionName     string `json:"FunctionName"`
-	State            string `json:"State"`
-	BatchSize        int    `json:"BatchSize,omitempty"`
+	UUID           string            `json:"UUID"`
+	EventSourceArn string            `json:"EventSourceArn"`
+	FunctionName   string            `json:"FunctionName"`
+	FunctionArn    string            `json:"FunctionArn,omitempty"`
+	State          string            `json:"State"`
+	BatchSize      int               `json:"BatchSize,omitempty"`
+	LastModified   string            `json:"LastModified,omitempty"`
+	Tags           map[string]string `json:"Tags,omitempty"`
 }
 
 // EventSourceStore holds SQS -> Lambda event source mappings (v1, single file).
@@ -140,6 +143,49 @@ func (s *EventSourceStore) saveLocked(m mappingFile) error {
 		return err
 	}
 	return os.Rename(tmp, s.Path)
+}
+
+// GetByUUID returns a mapping or nil if it does not exist.
+func (s *EventSourceStore) GetByUUID(uuid string) (*EventSourceMapping, error) {
+	if uuid == "" {
+		return nil, errors.New("lambda: empty UUID")
+	}
+	m, err := s.load()
+	if err != nil {
+		return nil, err
+	}
+	for i := range m.Mappings {
+		if m.Mappings[i].UUID == uuid {
+			row := m.Mappings[i]
+			return &row, nil
+		}
+	}
+	return nil, nil
+}
+
+// UpdateByUUID replaces a stored mapping with the same UUID.
+func (s *EventSourceStore) UpdateByUUID(updated EventSourceMapping) error {
+	if updated.UUID == "" {
+		return errors.New("lambda: empty UUID")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data, err := s.loadLocked()
+	if err != nil {
+		return err
+	}
+	found := false
+	for i := range data.Mappings {
+		if data.Mappings[i].UUID == updated.UUID {
+			data.Mappings[i] = updated
+			found = true
+			break
+		}
+	}
+	if !found {
+		return errors.New("lambda: no such event source mapping")
+	}
+	return s.saveLocked(data)
 }
 
 // DeleteByUUID removes a mapping by UUID.
