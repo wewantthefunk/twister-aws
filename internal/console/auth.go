@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -182,16 +183,69 @@ func originAllowed(r *http.Request) bool {
 	if origin == "" {
 		return true
 	}
-	host := r.Host
-	if host == "" {
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return false
 	}
+	originHost := canonicalHostPort(u.Host, u.Scheme)
+	if originHost == "" {
+		return false
+	}
+	for _, candidate := range requestHostCandidates(r) {
+		if hostPortEqual(originHost, canonicalHostPort(candidate.host, candidate.scheme)) {
+			return true
+		}
+		// TLS-terminating proxies often present Host without the public scheme.
+		if hostPortEqual(originHost, canonicalHostPort(candidate.host, u.Scheme)) {
+			return true
+		}
+	}
+	return false
+}
+
+type hostCandidate struct {
+	host   string
+	scheme string
+}
+
+func requestHostCandidates(r *http.Request) []hostCandidate {
 	scheme := "http"
 	if r.TLS != nil {
 		scheme = "https"
 	}
-	want := scheme + "://" + host
-	return subtle.ConstantTimeCompare([]byte(origin), []byte(want)) == 1
+	if proto := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto"))); proto == "http" || proto == "https" {
+		scheme = proto
+	}
+	out := []hostCandidate{{host: r.Host, scheme: scheme}}
+	if fwd := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); fwd != "" {
+		if i := strings.IndexByte(fwd, ','); i >= 0 {
+			fwd = strings.TrimSpace(fwd[:i])
+		}
+		out = append(out, hostCandidate{host: fwd, scheme: scheme})
+	}
+	return out
+}
+
+func canonicalHostPort(hostport, scheme string) string {
+	hostport = strings.ToLower(strings.TrimSpace(hostport))
+	if hostport == "" {
+		return ""
+	}
+	host, port, err := net.SplitHostPort(hostport)
+	if err != nil {
+		return hostport
+	}
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		return host
+	}
+	return net.JoinHostPort(host, port)
+}
+
+func hostPortEqual(a, b string) bool {
+	if a == "" || b == "" || len(a) != len(b) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
 func csrfOK(r *http.Request, s *session) bool {

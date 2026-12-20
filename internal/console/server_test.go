@@ -127,6 +127,46 @@ func TestConsoleCreateSecretRequiresCSRF(t *testing.T) {
 	}
 }
 
+func TestConsoleLoginAcceptsBrowserOrigin(t *testing.T) {
+	s := testServer(t)
+	cases := []struct {
+		name   string
+		origin string
+		host   string
+		fwdH   string
+		fwdP   string
+		want   int
+	}{
+		{name: "matching http origin", origin: "http://twister.example:8080", host: "twister.example:8080", want: http.StatusUnauthorized},
+		{name: "https origin behind proxy", origin: "https://twister.example", host: "twister.example", fwdP: "https", want: http.StatusUnauthorized},
+		{name: "https origin without forwarded proto", origin: "https://twister.example", host: "twister.example", want: http.StatusUnauthorized},
+		{name: "forwarded host", origin: "https://twister.example", host: "127.0.0.1:8080", fwdH: "twister.example", fwdP: "https", want: http.StatusUnauthorized},
+		{name: "cross site origin", origin: "https://evil.example", host: "twister.example:8080", want: http.StatusForbidden},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rr := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/console/api/login", strings.NewReader(`{"password":"wrong-password"}`))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Origin", tc.origin)
+			req.Host = tc.host
+			if tc.fwdH != "" {
+				req.Header.Set("X-Forwarded-Host", tc.fwdH)
+			}
+			if tc.fwdP != "" {
+				req.Header.Set("X-Forwarded-Proto", tc.fwdP)
+			}
+			s.ServeHTTP(rr, req)
+			if rr.Code != tc.want {
+				t.Fatalf("code %d body %s", rr.Code, rr.Body.String())
+			}
+			if tc.want == http.StatusForbidden && !strings.Contains(rr.Body.String(), "origin check failed") {
+				t.Fatalf("body %s", rr.Body.String())
+			}
+		})
+	}
+}
+
 func TestPasswordMeetsPolicy(t *testing.T) {
 	if PasswordMeetsPolicy("short") {
 		t.Fatal("short password accepted")
