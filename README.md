@@ -74,7 +74,7 @@ Security defaults:
 - Every console page and API except the login form requires a session. The session cookie is **HttpOnly**, **SameSite=Strict**, and scoped to **`/console`**.
 - Mutating requests require a CSRF token from login or **`GET /console/api/session`**.
 - Login is rate-limited. Passwords must be at least **12** characters.
-- Secret values, SecureString parameters, and access-key secrets are omitted from list responses. Reveal is an explicit authenticated action. A new access-key secret is returned only at creation time.
+- Secret values, SecureString parameters, and access-key secrets are omitted from list responses. Reveal is an explicit authenticated action. A new access-key secret is shown once in a console dialog with copy and CSV download actions.
 - Responses send CSP, `X-Frame-Options: DENY`, `nosniff`, and `Cache-Control: no-store`.
 - If **`TWISTER_CONSOLE_PASSWORD`** (or `consolePassword` in `server.json`) is unset, Twister generates a password at startup and prints it **once** to stdout. Prefer the environment variable over committing a password to `server.json`.
 - Set **`TWISTER_CONSOLE=off`** or **`consoleDisabled`: true** to turn the console off.

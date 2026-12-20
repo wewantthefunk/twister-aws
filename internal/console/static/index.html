@@ -33,6 +33,28 @@
     </main>
   </div>
 
+  <div id="key-modal" class="modal-backdrop hidden" role="presentation">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="key-modal-title">
+      <h2 id="key-modal-title">Access key created</h2>
+      <p class="muted">The secret is shown only once. Copy or download it before closing this window.</p>
+      <label for="key-modal-id">Access key ID</label>
+      <div class="copy-row">
+        <input id="key-modal-id" class="secret" type="text" readonly>
+        <button type="button" id="key-modal-copy-id" class="ghost">Copy</button>
+      </div>
+      <label for="key-modal-secret">Secret access key</label>
+      <div class="copy-row">
+        <input id="key-modal-secret" class="secret" type="text" readonly>
+        <button type="button" id="key-modal-copy-secret" class="ghost">Copy</button>
+      </div>
+      <p id="key-modal-status" class="ok" hidden></p>
+      <div class="modal-actions">
+        <button type="button" id="key-modal-download">Download CSV</button>
+        <button type="button" id="key-modal-close" class="ghost">Close</button>
+      </div>
+    </div>
+  </div>
+
   <script src="/console/app.js"></script>
 </body>
 </html>

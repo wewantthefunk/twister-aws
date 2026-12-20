@@ -7,5 +7,18 @@
       "createDate": "2026-12-20T12:14:30.720648005Z"
     }
   ],
-  "keys": null
+  "keys": [
+    {
+      "userName": "default",
+      "accessKeyId": "AKIA5E8B1E18CC89A0F0",
+      "status": "Active",
+      "createDate": "2026-12-20T13:01:38.668878216Z"
+    },
+    {
+      "userName": "default",
+      "accessKeyId": "AKIA97F34BDE0035FA10",
+      "status": "Active",
+      "createDate": "2026-12-20T13:02:17.776104035Z"
+    }
+  ]
 }

@@ -282,8 +282,7 @@
         el("button", { type: "button", text: "Create access key", onclick: async () => {
           try {
             const created = await api("/console/api/iam/keys", { method: "POST", body: JSON.stringify({ user: user.name }) });
-            alert("Access key " + created.accessKeyId + "\nSecret (shown once): " + created.secretAccessKey);
-            await renderIAM();
+            showAccessKeyModal(user.name, created.accessKeyId, created.secretAccessKey);
           } catch (err) { showBanner(err.message); }
         }}),
         el("button", { type: "button", class: "danger", text: "Delete user", onclick: async () => {
@@ -412,6 +411,104 @@
       table(["ID", "Region", "CIDR"], vpcRows),
     );
   }
+
+  const keyModal = document.getElementById("key-modal");
+  const keyModalID = document.getElementById("key-modal-id");
+  const keyModalSecret = document.getElementById("key-modal-secret");
+  const keyModalStatus = document.getElementById("key-modal-status");
+  let pendingKeyUser = "";
+
+  function setModalStatus(msg) {
+    keyModalStatus.hidden = !msg;
+    keyModalStatus.textContent = msg || "";
+  }
+
+  function copyViaHiddenTextarea(value) {
+    const ta = document.createElement("textarea");
+    ta.value = value;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.left = "-9999px";
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    let copied = false;
+    try { copied = document.execCommand("copy"); } catch (_) {}
+    ta.remove();
+    return copied;
+  }
+
+  async function copyField(input) {
+    const value = input.value;
+    input.focus();
+    input.select();
+    if (typeof input.setSelectionRange === "function") {
+      input.setSelectionRange(0, value.length);
+    }
+    let copied = false;
+    if (navigator.clipboard && window.isSecureContext) {
+      try {
+        await navigator.clipboard.writeText(value);
+        copied = true;
+      } catch (_) {}
+    }
+    if (!copied) {
+      try { copied = document.execCommand("copy"); } catch (_) {}
+    }
+    if (!copied) copied = copyViaHiddenTextarea(value);
+    input.focus();
+    input.select();
+    setModalStatus(copied ? "Copied to clipboard." : "Value selected. Press Ctrl+C to copy.");
+  }
+
+  function csvCell(value) {
+    const s = String(value ?? "");
+    if (/[",\n]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
+    return s;
+  }
+
+  function downloadAccessKeyCSV(user, accessKeyID, secretAccessKey) {
+    const csv = "access_key_id,secret_access_key\n" + csvCell(accessKeyID) + "," + csvCell(secretAccessKey) + "\n";
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const safeUser = String(user || "user").replace(/[^A-Za-z0-9._-]+/g, "_");
+    a.href = url;
+    a.download = "twister-" + safeUser + "-" + accessKeyID + ".csv";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    setModalStatus("CSV download started.");
+  }
+
+  function showAccessKeyModal(user, accessKeyID, secretAccessKey) {
+    pendingKeyUser = user;
+    keyModalID.value = accessKeyID || "";
+    keyModalSecret.value = secretAccessKey || "";
+    setModalStatus("");
+    keyModal.classList.remove("hidden");
+    keyModalSecret.focus();
+    keyModalSecret.select();
+  }
+
+  async function closeAccessKeyModal() {
+    keyModal.classList.add("hidden");
+    keyModalID.value = "";
+    keyModalSecret.value = "";
+    pendingKeyUser = "";
+    setModalStatus("");
+    if (page === "iam") {
+      try { await renderIAM(); } catch (err) { showBanner(err.message); }
+    }
+  }
+
+  document.getElementById("key-modal-copy-id").addEventListener("click", () => copyField(keyModalID));
+  document.getElementById("key-modal-copy-secret").addEventListener("click", () => copyField(keyModalSecret));
+  document.getElementById("key-modal-download").addEventListener("click", () => {
+    downloadAccessKeyCSV(pendingKeyUser, keyModalID.value, keyModalSecret.value);
+  });
+  document.getElementById("key-modal-close").addEventListener("click", () => { closeAccessKeyModal(); });
 
   function field(label, name, value) {
     const input = el("input", { name, value: value || "" });
