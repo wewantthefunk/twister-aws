@@ -8,6 +8,7 @@ import (
 	"maps"
 	"math"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -211,6 +212,28 @@ func (s *Store) LookupInRegion(secretID, requestRegion string) *SecretRecord {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return cloneRecord(s.byKey[regionStorageKey(requestRegion, name)])
+}
+
+// List returns copies of all secrets, sorted by region then name.
+func (s *Store) List() []*SecretRecord {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]*SecretRecord, 0, len(s.byKey))
+	for _, rec := range s.byKey {
+		if rec != nil {
+			out = append(out, cloneRecord(rec))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Region != out[j].Region {
+			return out[i].Region < out[j].Region
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
 }
 
 // Count returns the number of secrets in the store.

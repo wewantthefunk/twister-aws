@@ -129,6 +129,28 @@ func cloneRecord(r *ParameterRecord) *ParameterRecord {
 	return &cp
 }
 
+// ListAll returns copies of all parameters, sorted by region then name.
+func (s *Store) ListAll() []*ParameterRecord {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]*ParameterRecord, 0, len(s.byKey))
+	for _, rec := range s.byKey {
+		if rec != nil {
+			out = append(out, cloneRecord(rec))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Region != out[j].Region {
+			return out[i].Region < out[j].Region
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
+}
+
 // ListInRegion returns copies of parameters in the signing region, sorted by name.
 func (s *Store) ListInRegion(region string) []*ParameterRecord {
 	if s == nil {

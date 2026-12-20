@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 )
 
 // Manager maps S3 buckets to subdirectories of Root, one level per region:
@@ -96,6 +97,53 @@ func (m *Manager) DeleteBucket(region, name string) error {
 		_ = os.Remove(tp)
 	}
 	return nil
+}
+
+// BucketInfo is one bucket directory under Root/{region}/{name}.
+type BucketInfo struct {
+	Region string `json:"region"`
+	Name   string `json:"name"`
+}
+
+// ListBuckets returns every bucket directory under Root, sorted by region then name.
+func (m *Manager) ListBuckets() ([]BucketInfo, error) {
+	if m == nil || m.Root == "" {
+		return nil, errors.New("s3: empty root")
+	}
+	regions, err := os.ReadDir(m.Root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var out []BucketInfo
+	for _, re := range regions {
+		if !re.IsDir() {
+			continue
+		}
+		region := re.Name()
+		if !IsValidRegionSegment(NormalizeRegion(region)) {
+			continue
+		}
+		ents, err := os.ReadDir(filepath.Join(m.Root, region))
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range ents {
+			if !e.IsDir() || !IsValidBucketName(e.Name()) {
+				continue
+			}
+			out = append(out, BucketInfo{Region: NormalizeRegion(region), Name: e.Name()})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Region != out[j].Region {
+			return out[i].Region < out[j].Region
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out, nil
 }
 
 // BucketExists reports whether the bucket directory exists in the signing region.

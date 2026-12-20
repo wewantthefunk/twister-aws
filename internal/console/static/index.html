@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Twister console</title>
+  <link rel="stylesheet" href="/console/app.css">
+</head>
+<body>
+  <div id="login" class="login hidden">
+    <form id="login-form" class="card">
+      <h1>Twister console</h1>
+      <p class="muted">Local AWS emulator management. Sign in with the console password.</p>
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <p id="login-error" class="error" hidden></p>
+      <button type="submit">Sign in</button>
+    </form>
+  </div>
+
+  <div id="app" class="hidden">
+    <header>
+      <div>
+        <strong>Twister</strong>
+        <span class="muted">management console</span>
+      </div>
+      <nav id="nav"></nav>
+      <button type="button" id="logout" class="ghost">Sign out</button>
+    </header>
+    <main>
+      <p id="banner" class="error" hidden></p>
+      <section id="view"></section>
+    </main>
+  </div>
+
+  <script src="/console/app.js"></script>
+</body>
+</html>

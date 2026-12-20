@@ -438,6 +438,32 @@ func (m *Manager) DeleteMessage(region, queueName string) error {
 	return nil
 }
 
+// ListRegions returns region directory names that exist under Root.
+func (m *Manager) ListRegions() ([]string, error) {
+	if m == nil || m.Root == "" {
+		return nil, errors.New("sqs: empty root")
+	}
+	ents, err := os.ReadDir(m.Root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var out []string
+	for _, e := range ents {
+		if !e.IsDir() {
+			continue
+		}
+		r := s3buckets.NormalizeRegion(e.Name())
+		if !s3buckets.IsValidRegionSegment(r) {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
 // ListQueues returns queue **names** (not URLs) in the region, optionally filtered by name prefix.
 func (m *Manager) ListQueues(region, namePrefix string) ([]string, error) {
 	if !s3buckets.IsValidRegionSegment(s3buckets.NormalizeRegion(region)) {

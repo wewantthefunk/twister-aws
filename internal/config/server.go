@@ -48,6 +48,11 @@ type Server struct {
 	// S3MaxPutBodyBytes limits accepted S3 PUT object size in bytes.
 	// Zero or negative uses the server default.
 	S3MaxPutBodyBytes int64 `json:"s3MaxPutBodyBytes"`
+	// ConsoleDisabled turns off the web management console at /console/.
+	ConsoleDisabled bool `json:"consoleDisabled"`
+	// ConsolePassword is the management console password. Prefer TWISTER_CONSOLE_PASSWORD.
+	// Empty means Twister generates a password at startup and prints it once.
+	ConsolePassword string `json:"consolePassword"`
 }
 
 // Default is used when a config file is missing or a field is omitted/empty.

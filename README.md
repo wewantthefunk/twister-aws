@@ -55,6 +55,7 @@ Add another JSON 1.1 product by implementing `Service` and passing it to `awsser
 
 - **`GET` / **`HEAD` `/health`** — liveness; **`200`** with body `ok` (plain text).
 - **`GET` / **`POST` `/refresh`** — reread **`credentials.csv`**, **`secrets.csv`**, **`secrets.json`**, **`parameters.csv`**, and **`parameters.json`** from the same resolved paths as process startup (including `TWISTER_*` overrides), clear in-memory state, reload, then apply **seed defaults** for demo secret names that have no row in any region (same order as startup). Also reloads **`internal/ec2`** **`state.json`** when EC2 is enabled. Response is JSON: `ok`, `accessKeys`, `secrets`, `parameters`, and the paths used. **Not authenticated** — only use on trusted networks or protect with a reverse proxy / firewall.
+- **`/console/`** — authenticated **web management console** for local development. See § **Management console** below.
 
 ## Run
 
@@ -64,8 +65,26 @@ go run ./cmd/twister
 
 On startup, Twister reads **`server.json`** (see below). If that file is missing, the same built-in defaults apply.
 
+### Management console
+
+Twister serves a browser UI at **`http://127.0.0.1:8080/console/`** (same listen address as the AWS APIs). The HTML, CSS, and JavaScript are embedded in the Twister binary, so the console runs inside the Docker image with no extra web server or Node install. The console can list and change secrets, parameters, IAM users and access keys, S3 buckets, SQS queues, and Lambda functions, and can inspect EC2 inventory.
+
+Security defaults:
+
+- Every console page and API except the login form requires a session. The session cookie is **HttpOnly**, **SameSite=Strict**, and scoped to **`/console`**.
+- Mutating requests require a CSRF token from login or **`GET /console/api/session`**.
+- Login is rate-limited. Passwords must be at least **12** characters.
+- Secret values, SecureString parameters, and access-key secrets are omitted from list responses. Reveal is an explicit authenticated action. A new access-key secret is returned only at creation time.
+- Responses send CSP, `X-Frame-Options: DENY`, `nosniff`, and `Cache-Control: no-store`.
+- If **`TWISTER_CONSOLE_PASSWORD`** (or `consolePassword` in `server.json`) is unset, Twister generates a password at startup and prints it **once** to stdout. Prefer the environment variable over committing a password to `server.json`.
+- Set **`TWISTER_CONSOLE=off`** or **`consoleDisabled`: true** to turn the console off.
+
+The AWS data plane is unchanged: CLI and SDK calls still use SigV4. The console is a separate operator surface.
+
 **Environment (Twister; legacy `SECRETS_LOCAL_*` still accepted):**
 
+- **`TWISTER_CONSOLE_PASSWORD`** — management console password (at least 12 characters). Overrides `consolePassword` in `server.json`.
+- **`TWISTER_CONSOLE`** — set to **`off`** to disable the web console.
 - **`TWISTER_SERVER_CONFIG`** (or `SECRETS_LOCAL_SERVER_CONFIG`) — path to `server.json`
 - **`TWISTER_DATA_PATH`** (or `SECRETS_LOCAL_DATA_PATH`) — overrides `dataPath` from `server.json` (canonical directory for all data files)
 - **`TWISTER_CREDENTIALS_CSV`** (or `SECRETS_LOCAL_CREDENTIALS_CSV`) — full path to the credential allowlist (overrides `dataPath` + `credentialsFile` if set)
@@ -542,7 +561,8 @@ Twister can **create**, **invoke**, and **list** function definitions that point
 ## Docker (Makefile)
 
 - **`make build`** — build the `twister` image.
-- **`make run`** — start a **detached** container; the host path comes from the **`mapPath`** value in `server.json` (override which file to read with **`SERVER_JSON=path`**, e.g. `make run SERVER_JSON=server.json`). That path is mounted at **`/app`**; `TWISTER_DATA_PATH` in the image is `/app`. Use an absolute `mapPath` or a value relative to your shell’s current directory when you invoke `make` (e.g. **`data`** for `./data` when building from the repo root). Put **`server.json`**, `credentials.csv`, and other data files in that directory as needed (the repo’s **`data/server.json`** is a starting point). For **EC2** / **Lambda**, **`make run`** **auto-mounts** the host Docker socket when **`DOCKER_SOCK`** (default **`/var/run/docker.sock`**) exists; use **`make run DOCKER_SOCK=`** to skip (see § **EC2 emulation**).
+- **`make run`** — start a **detached** container; the host path comes from the **`mapPath`** value in `server.json` (override which file to read with **`SERVER_JSON=path`**, e.g. `make run SERVER_JSON=server.json`). That path is mounted at **`/app`**; `TWISTER_DATA_PATH` in the image is `/app`. Use an absolute `mapPath` or a value relative to your shell’s current directory when you invoke `make` (e.g. **`data`** for `./data` when building from the repo root). Put **`server.json`**, `credentials.csv`, and other data files in that directory as needed (the repo’s **`data/server.json`** is a starting point). For **EC2** / **Lambda**, **`make run`** **auto-mounts** the host Docker socket when **`DOCKER_SOCK`** (default **`/var/run/docker.sock`**) exists; use **`make run DOCKER_SOCK=`** to skip (see § **EC2 emulation**). After start, open **`http://127.0.0.1:8080/console/`**. If **`TWISTER_CONSOLE_PASSWORD`** is set in the host environment, `make run` passes it into the container; otherwise Twister generates a password and `make run` prints the startup line from container logs.
+- **Docker without Make:** `docker build -t twister .` then `docker run --rm -p 8080:8080 -v "$PWD/data:/app" -e TWISTER_CONSOLE_PASSWORD='choose-a-long-password' twister`. Read a generated password with `docker logs <container>`.
 - **`make stop`** — stop running container(s) from this image.
 - **`make initial`** — call **`aws iam create-access-key`** on Twister and print **`export`** lines for the new key; use **`eval "$(make initial)"`** to set **`AWS_ACCESS_KEY_ID`** and **`AWS_SECRET_ACCESS_KEY`** in your shell (requires AWS CLI and a running Twister; see IAM section above for empty-allowlist behavior).
 - On SELinux (e.g. Fedora), the run recipe adds the volume **`:z`** flag so the mount is readable. Process `--user` matches your host `uid:gid` for file permissions; see the Makefile for details.

@@ -36,7 +36,7 @@ func TestPrimaryHandlerLambdaRESTNotFoundWithoutAuth(t *testing.T) {
 }
 
 func TestIsS3RESTPath(t *testing.T) {
-	if isS3RESTPath("/health") || isS3RESTPath("/refresh") {
+	if isS3RESTPath("/health") || isS3RESTPath("/refresh") || isS3RESTPath("/console") || isS3RESTPath("/console/api/secrets") {
 		t.Fatal("admin paths not s3")
 	}
 	if !isS3RESTPath("/my-bucket") {

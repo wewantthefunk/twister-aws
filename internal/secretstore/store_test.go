@@ -22,6 +22,16 @@ func TestParseNameFromSecretID(t *testing.T) {
 	}
 }
 
+func TestStore_List(t *testing.T) {
+	s := NewStore()
+	s.Put(&SecretRecord{Name: "b", Region: "us-west-2", SecretString: "2"})
+	s.Put(&SecretRecord{Name: "a", Region: "us-east-1", SecretString: "1"})
+	got := s.List()
+	if len(got) != 2 || got[0].Name != "a" || got[1].Name != "b" {
+		t.Fatalf("list %#v", got)
+	}
+}
+
 func TestStore_Lookup(t *testing.T) {
 	s := NewStore()
 	s.Put(&SecretRecord{Name: "n1", SecretString: "v"})

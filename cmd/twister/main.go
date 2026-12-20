@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/christian/twister/internal/awsserver"
 	"github.com/christian/twister/internal/config"
+	"github.com/christian/twister/internal/console"
 	"github.com/christian/twister/internal/credentials"
 	"github.com/christian/twister/internal/ec2"
 	"github.com/christian/twister/internal/iam"
@@ -180,6 +182,9 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", awsserver.Health)
 	mux.HandleFunc("/refresh", ref.Refresh)
+	if err := mountConsole(mux, cfg, ref, provider, data, secretsCSVPath, pstore, parametersCSVPath, iamSvc, s3mgr, sqsSvc, lambdaSvc, ec2Svc); err != nil {
+		log.Fatal(err)
+	}
 	mux.Handle("/", &awsserver.PrimaryHandler{
 		Provider:          provider,
 		S3:                s3mgr,
@@ -198,4 +203,82 @@ func main() {
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
+}
+
+func consoleDisabled(cfg config.Server) bool {
+	if cfg.ConsoleDisabled {
+		return true
+	}
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("TWISTER_CONSOLE")))
+	return v == "0" || v == "off" || v == "false" || v == "disabled"
+}
+
+func generateConsolePassword() (string, error) {
+	const alphabet = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	b := make([]byte, 20)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	out := make([]byte, len(b))
+	for i, v := range b {
+		out[i] = alphabet[int(v)%len(alphabet)]
+	}
+	return string(out), nil
+}
+
+func mountConsole(
+	mux *http.ServeMux,
+	cfg config.Server,
+	ref *awsserver.Refresher,
+	provider *credentials.Provider,
+	secrets *secretstore.Store,
+	secretsCSV string,
+	params *paramstore.Store,
+	parametersCSV string,
+	iamSvc *iam.Service,
+	s3mgr *s3buckets.Manager,
+	sqsSvc *sqs.Service,
+	lambdaSvc *lambda.Service,
+	ec2Svc *ec2.Service,
+) error {
+	if consoleDisabled(cfg) {
+		log.Printf("management console disabled")
+		return nil
+	}
+	password := strings.TrimSpace(getenvFirst([]string{"TWISTER_CONSOLE_PASSWORD"}, cfg.ConsolePassword))
+	generated := false
+	if password == "" {
+		var err error
+		password, err = generateConsolePassword()
+		if err != nil {
+			return fmt.Errorf("generate console password: %w", err)
+		}
+		generated = true
+	}
+	if !console.PasswordMeetsPolicy(password) {
+		return fmt.Errorf("console password must be at least 12 characters (set TWISTER_CONSOLE_PASSWORD)")
+	}
+	ui := console.New(password, &console.Server{
+		Secrets:        secrets,
+		SecretsCSV:     secretsCSV,
+		Parameters:     params,
+		ParametersCSV:  parametersCSV,
+		IAM:            iamSvc,
+		S3:             s3mgr,
+		SQS:            sqsSvc,
+		Lambda:         lambdaSvc,
+		EC2:            ec2Svc,
+		Refresh:        ref,
+		AccessKeyCount: provider.AccessKeyCount,
+	})
+	mux.Handle("/console", ui)
+	mux.Handle("/console/", ui)
+	port := config.ListenPort(cfg.ListenAddress)
+	if generated {
+		fmt.Fprintf(os.Stdout, "Twister console: http://127.0.0.1:%s/console/  password: %s\n", port, password)
+		fmt.Fprintf(os.Stdout, "Set TWISTER_CONSOLE_PASSWORD to choose a password, or TWISTER_CONSOLE=off to disable the console.\n")
+	} else {
+		fmt.Fprintf(os.Stdout, "Twister console: http://127.0.0.1:%s/console/\n", port)
+	}
+	return nil
 }

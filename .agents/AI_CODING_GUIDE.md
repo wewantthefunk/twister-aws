@@ -29,8 +29,9 @@ When adding a feature, prefer matching **AWS’s documented** request/response s
 | **Secret files** | **Load order (same for `/refresh`):** `secrets.csv` (primary), then optional **`secrets.json`** (overrides (region, name)), then **seed defaults** for missing demo names. `secrets.json` can be absent. |
 | **Parameter files** | Same idea: `parameters.csv` then optional **`parameters.json`** (overrides (region, name)); no seed. See **README** and `paramstore` / `ssm` packages. |
 | **Health** | `GET/HEAD /health` — no auth, plain `ok` body for orchestration. |
+| **Console** | `/console/` — authenticated web management UI (`internal/console`). Session cookie + CSRF; not part of the AWS SigV4 data plane. |
 | **Refresh** | `GET/POST /refresh` — reload credentials, secret store, parameter store, **IAM** `iam.json`, and **EC2** `state.json` from disk; extend `awsserver.Refresher` when new file-backed state exists. |
-| **Container** | `Dockerfile` — multi-stage, static binary, `TWISTER_DATA_PATH=/app`, non-root `twister` user. **`make run`** uses **`mapPath`** from `server.json` (and `go run ./cmd/mappath`) to bind-mount a host path to `/app` — not the repo root by default; see `README.md`. |
+| **Container** | `Dockerfile` — multi-stage, static binary (console UI embedded), `TWISTER_DATA_PATH=/app`, non-root `twister` user. **`make run`** uses **`mapPath`** from `server.json` (and `go run ./cmd/mappath`) to bind-mount a host path to `/app` — not the repo root by default; see `README.md`. Console is on the same published port at `/console/`. |
 | **AI / contributor docs** | This file: `.agents/AI_CODING_GUIDE.md` |
 
 **Adding a new JSON 1.1 service:** implement `awsserver.Service` (`ServiceName`, `Handle`), register in `NewRouter` from `main`, allow the service name in `sigv4` if a new scope is needed, add tests, update `README.md`.

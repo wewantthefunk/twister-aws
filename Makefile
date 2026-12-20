@@ -3,6 +3,7 @@
 #   make run     — run detached; host path from `mapPath` → /app. If `DOCKER_SOCK` is a socket (default
 #     /var/run/docker.sock when unset), it is bind-mounted so EC2/Lambda can use the host Docker engine.
 #     Disable: `make run DOCKER_SOCK=`
+#     Console: http://127.0.0.1:$(PORT)/console/  (password from TWISTER_CONSOLE_PASSWORD, or printed in container logs)
 #   make stop    — stop any **running** container created from this image (IMAGE:TAG)
 #   make test    — run Go unit tests (go test ./...)
 #
@@ -46,7 +47,19 @@ run:
 	    GADD="--group-add $$(stat -f '%g' "$(DOCKER_SOCK)")"; \
 	  fi; \
 	fi; \
-	docker run -d --rm --name $(CONTAINER_NAME) -p $(PORT):8080 -v "$$P:/app:z" $$EXTRA $$GADD --user "$$(id -u):$$(id -g)" $(IMAGE):$(TAG)
+	ENVARGS=; \
+	if [ -n "$${TWISTER_CONSOLE_PASSWORD:-}" ]; then ENVARGS="$$ENVARGS -e TWISTER_CONSOLE_PASSWORD"; fi; \
+	if [ -n "$${TWISTER_CONSOLE:-}" ]; then ENVARGS="$$ENVARGS -e TWISTER_CONSOLE"; fi; \
+	docker run -d --rm --name $(CONTAINER_NAME) -p $(PORT):8080 -v "$$P:/app:z" $$EXTRA $$GADD $$ENVARGS --user "$$(id -u):$$(id -g)" $(IMAGE):$(TAG); \
+	echo "Twister console: http://127.0.0.1:$(PORT)/console/"; \
+	if [ -z "$${TWISTER_CONSOLE_PASSWORD:-}" ] && [ "$${TWISTER_CONSOLE:-}" != "off" ]; then \
+	  i=0; \
+	  while [ $$i -lt 20 ]; do \
+	    line=$$(docker logs $(CONTAINER_NAME) 2>&1 | grep 'Twister console:' | tail -n 1); \
+	    if [ -n "$$line" ]; then echo "$$line"; break; fi; \
+	    i=$$((i+1)); sleep 0.25; \
+	  done; \
+	fi
 
 # Stop by image so it works for `--name` (twister) and auto names (e.g. jolly_hellman)
 stop:

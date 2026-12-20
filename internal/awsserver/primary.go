@@ -207,7 +207,7 @@ func isS3ControlMethod(method string) bool {
 }
 
 func isS3RESTPath(p string) bool {
-	if p == "/health" || p == "/refresh" {
+	if p == "/health" || p == "/refresh" || p == "/console" || strings.HasPrefix(p, "/console/") {
 		return false
 	}
 	if len(p) < 2 || p[0] != '/' {
