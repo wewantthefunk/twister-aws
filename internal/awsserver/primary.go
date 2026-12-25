@@ -68,6 +68,11 @@ func (h *PrimaryHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.serveS3(w, r, false)
 		return
 	}
+	// ListBuckets: GET / (aws s3 ls with no bucket). POST / stays JSON 1.1.
+	if h.S3 != nil && r.Method == http.MethodGet && path == "/" {
+		h.serveS3(w, r, false)
+		return
+	}
 
 	if r.Method == http.MethodPost && path == "/" {
 		h.API.ServeHTTP(w, r)

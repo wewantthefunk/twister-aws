@@ -38,12 +38,12 @@ Run commands from the **repository root** so relative paths resolve.
 | `credentials.csv`, **`secrets.csv`**, `secrets.json`, **`parameters.csv`**, `parameters.json` | Data files; default next to the process unless **`dataPath`** in `server.json` moves them to one directory |
 | **`buckets/`** (see **`s3DataPath`**) | On-disk **S3** layout: **`buckets/{region}/{bucketName}/`** — the signing **region** scopes each bucket directory |
 
-**Flow:** SigV4 is verified for every protected call. Path-style **`s3`** requests (`GET`/`HEAD`/`PUT`/`DELETE` under `/{bucket}/...`) go to **`internal/s3buckets`** (see `PrimaryHandler`). All other **JSON 1.1** traffic uses `POST /` and `awsserver.Router`. The **signing service** in the credential scope selects the product:
+**Flow:** SigV4 is verified for every protected call. Path-style **`s3`** requests (`GET /` for ListBuckets, and `GET`/`HEAD`/`PUT`/`DELETE` under `/{bucket}/...`) go to **`internal/s3buckets`** (see `PrimaryHandler`). All other **JSON 1.1** traffic uses `POST /` and `awsserver.Router`. The **signing service** in the credential scope selects the product:
 
 - **`iam`** (used by the AWS CLI for `aws iam …`) — **form-encoded** body (`Action=…`), **not** `X-Amz-Target`. Users and access keys are supported (`CreateUser`, `ListUsers`, `GetUser`, `DeleteUser`, tags, `CreateAccessKey`, `ListAccessKeys`, `UpdateAccessKey`, `DeleteAccessKey`). New key pairs are appended to **`credentials.csv`**; user metadata lives in **`iam.json`** next to that file.
 - **`secretsmanager`** — **`application/x-amz-json-1.1`**, **`X-Amz-Target`** (e.g. `secretsmanager.GetSecretValue` → `GetSecretValue`) → `internal/secretsmanager`.
 - **`ssm`** — same JSON 1.1 + **`X-Amz-Target`**. The AWS CLI sends targets like **`AmazonSSM.GetParameter`** while the SigV4 scope uses **`ssm`**; Twister treats those as the same product. Handling lives in `internal/ssm`.
-- **`s3`** — **REST** (not `X-Amz-Target`): e.g. **`PUT /bucket-name`** to create, **`HEAD /bucket-name`**, **`GET /bucket-name?location`**, bucket tagging, and **`DELETE /bucket-name`** to remove an empty bucket, with SigV4 scope **`s3`**, matching **`aws s3 mb` / `aws s3 rb`**. Terraform `aws_s3_bucket` also uses S3 Control tagging under **`/v20180820/tags/{arn}`** (scope **`s3`** or **`s3-control`**).
+- **`s3`** — **REST** (not `X-Amz-Target`): e.g. **`GET /`** to list buckets, **`PUT /bucket-name`** to create, **`HEAD /bucket-name`**, **`GET /bucket-name?location`**, **`GET /bucket-name?list-type=2`** to list objects, bucket tagging, and **`DELETE /bucket-name`** to remove an empty bucket, with SigV4 scope **`s3`**, matching **`aws s3 ls` / `aws s3 mb` / `aws s3 rb`**. Terraform `aws_s3_bucket` also uses S3 Control tagging under **`/v20180820/tags/{arn}`** (scope **`s3`** or **`s3-control`**).
 - **`sqs`** — SQS is **not** the same `POST` + `X-Amz-Target` path as JSON 1.1 secrets/ssm: the router branches on credential scope **`sqs`** to **`internal/sqs`** (form or JSON 1.0, depending on the client). Supported operations include **`CreateQueue`**, **`GetQueueUrl`**, **`ListQueues`**, **`GetQueueAttributes`**, **`SetQueueAttributes`**, **`DeleteQueue`**, **`ListQueueTags`**, **`TagQueue`**, **`UntagQueue`**, plus send/receive/delete/purge.
 - **`sts`** — **STS** is the same **form-encoded** Query path as IAM (`Action=GetCallerIdentity`, Version **`2011-06-15`**). Twister returns account **`000000000000`** and ARN **`arn:aws:iam::000000000000:user/default`**.
 - **`lambda`** — **rest-json** paths such as **`POST /2015-03-31/functions`** (current AWS CLI and Terraform) and the older **JSON 1.1** + `X-Amz-Target` prefix **`Lambda_20150331`**. SigV4 scope must be **`lambda`**. Implemented in **`internal/lambda`**. See **`docs/LAMBDA.md`**.
@@ -536,15 +536,22 @@ aws s3 mb s3://my-demo-buck \
 aws s3 rb s3://my-demo-buck \
   --endpoint-url http://127.0.0.1:8080 \
   --region us-east-1
+
+# Lists buckets in the request region (`GET /`, ListBuckets)
+aws s3 ls \
+  --endpoint-url http://127.0.0.1:8080 \
+  --region us-east-1
 ```
 
-`rb` only succeeds if the bucket directory is **empty** (real S3 behavior). Bucket names must follow the **3–63** character **DNS–style** rules (lowercase letters, numbers, dot, hyphen).
+`rb` only succeeds if the bucket directory is **empty** (real S3 behavior). Bucket names must follow the **3–63** character **DNS–style** rules (lowercase letters, numbers, dot, hyphen). `aws s3 ls` with no path lists buckets stored under **`s3DataPath/{region}/`** for the signing region.
 
 **Objects** (path-style, same region scoping as buckets):
 
 ```bash
 aws s3 cp ./go.mod s3://first-bucket/go.mod --endpoint-url http://127.0.0.1:8080 --region us-east-1
 aws s3 cp s3://first-bucket/go.mod - --endpoint-url http://127.0.0.1:8080 --region us-east-1
+aws s3 ls s3://first-bucket --endpoint-url http://127.0.0.1:8080 --region us-east-1
+aws s3 ls s3://first-bucket --recursive --endpoint-url http://127.0.0.1:8080 --region us-east-1
 ```
 
 Object keys may use `/` (stored as subfolders under `buckets/<region>/<bucket>/`). The request body is limited to **`MaxBodyBytes` (1 MiB)** in the server for `PutObject` (enough for small files and tests).
@@ -584,7 +591,7 @@ Same as **`go test ./...`**.
 
 - **Secrets Manager:** **`secretsmanager.GetSecretValue`**, **`CreateSecret`**, **`DescribeSecret`**, **`PutSecretValue`**, **`UpdateSecret`**, **`DeleteSecret`**, tag APIs, and resource-policy APIs are implemented. Other `X-Amz-Target` values for that service return error-shaped JSON. Unregistered **service** names in `X-Amz-Target` are rejected.
 - **Parameter Store (SSM):** **`ssm.GetParameter`**, **`ssm.PutParameter`**, **`ssm.DeleteParameter`**, **`ssm.DescribeParameters`**, and parameter tag APIs are implemented for `String` / `StringList` / `SecureString` (with the `WithDecryption` rule above). Other SSM operations are not implemented yet.
-- **S3:** path-style **`PUT/GET/HEAD/DELETE`**: **CreateBucket** / **HeadBucket** / **GetBucketLocation** / **GetBucketAcl** / bucket tagging / **DeleteBucket** on `/{bucket}`; **PutObject** / **GetObject** / **DeleteObject** on `/{bucket}/{key}` (arbitrary `key` depth under **`s3DataPath`/`{region}`/`{bucket}`**). Terraform **`aws_s3_bucket`** uses those calls plus S3 Control tagging. Optional bucket configs Terraform reads (policy, CORS, website, lifecycle, …) return AWS “not configured” errors. `GET` a bucket name alone (list objects v1) is not fully modeled.
+- **S3:** path-style **`PUT/GET/HEAD/DELETE`**: **ListBuckets** on `GET /`; **CreateBucket** / **HeadBucket** / **GetBucketLocation** / **GetBucketAcl** / bucket tagging / **ListObjects** / **ListObjectsV2** / **DeleteBucket** on `/{bucket}`; **PutObject** / **GetObject** / **DeleteObject** on `/{bucket}/{key}` (arbitrary `key` depth under **`s3DataPath`/`{region}`/`{bucket}`**). `aws s3 ls` lists buckets in the signing region; `aws s3 ls s3://bucket` uses ListObjectsV2 with delimiter `/`. Terraform **`aws_s3_bucket`** uses those calls plus S3 Control tagging. Optional bucket configs Terraform reads (policy, CORS, website, lifecycle, …) return AWS “not configured” errors.
 - **SQS:** per-region queue JSON files; clients use credential scope **`sqs`**. S3 can enqueue **S3 event** payloads to a queue; see the repo’s SQS implementation for supported operations. Optional **SQS → Lambda** mapping: **`docs/LAMBDA.md`**. Terraform **`aws_sqs_queue`** uses **`CreateQueue`**, **`GetQueueAttributes`**, **`SetQueueAttributes`**, tags, and **`DeleteQueue`**. JSON error responses include the `x-amzn-query-error` header so the AWS SDK reports Query-compatible codes such as `AWS.SimpleQueueService.NonExistentQueue`.
 - **STS:** **`GetCallerIdentity`** on the Query API (form body). The credential scope must be **`sts`**.
 - **Lambda:** subset of the Lambda rest-json and **`Lambda_20150331`** control/invoke API; **Docker** required on the host for invoke. Terraform **`aws_lambda_function`** and **`aws_lambda_event_source_mapping`** use Create/Get/Update/Delete, tags, versions, and concurrency. See **`docs/LAMBDA.md`** and **`internal/lambda`**.

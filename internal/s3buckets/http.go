@@ -50,6 +50,15 @@ func (m *Manager) HandleS3REST(w http.ResponseWriter, r *http.Request, region st
 	rid := newRequestID()
 	w.Header().Set("x-amz-request-id", rid)
 
+	if r.URL.Path == "/" || r.URL.Path == "" {
+		if r.Method == http.MethodGet {
+			m.handleListBuckets(w, r, region)
+			return
+		}
+		WriteRESTError(w, http.StatusMethodNotAllowed, "MethodNotAllowed", "The specified method is not allowed against this resource.")
+		return
+	}
+
 	bucket, key, err := parseS3Path(r.URL.Path)
 	if err != nil {
 		WriteRESTError(w, http.StatusBadRequest, "InvalidRequest", err.Error())
@@ -132,47 +141,12 @@ func (m *Manager) HandleS3REST(w http.ResponseWriter, r *http.Request, region st
 				return
 			}
 			q := r.URL.Query()
-			if r.Method == http.MethodGet && q.Get("list-type") == "2" {
-				prefix := q.Get("prefix")
-				maxKeys := 1000
-				if s := q.Get("max-keys"); s != "" {
-					if n, err := strconv.Atoi(s); err == nil && n > 0 {
-						maxKeys = n
-					}
-				}
-				if maxKeys > 1000 {
-					maxKeys = 1000
-				}
-				cont := q.Get("continuation-token")
-				objs, isTrunc, nextTok, err := m.ListObjectsV2(region, bucket, prefix, maxKeys, cont)
-				if err != nil {
-					switch {
-					case errors.Is(err, ErrNoSuchBucket):
-						WriteRESTError(w, http.StatusNotFound, "NoSuchBucket", "The specified bucket does not exist.")
-					case errors.Is(err, ErrInvalidRegion), errors.Is(err, ErrInvalidBucketName):
-						WriteRESTError(w, http.StatusBadRequest, "InvalidRequest", err.Error())
-					case errors.Is(err, ErrInvalidListContinuation):
-						WriteRESTError(w, http.StatusBadRequest, "InvalidArgument", "The continuation token provided is not valid")
-					default:
-						WriteRESTError(w, http.StatusInternalServerError, "InternalError", err.Error())
-					}
+			if r.Method == http.MethodGet {
+				listType := q.Get("list-type")
+				if listType == "" || listType == "2" {
+					m.handleListObjects(w, r, region, bucket, listType == "2")
 					return
 				}
-				w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-				_, _ = w.Write([]byte(xml.Header))
-				enc := xml.NewEncoder(w)
-				_ = enc.Encode(listBucketV2Result{
-					XMLName:     xml.Name{Local: "ListBucketResult"},
-					Xmlns:       "http://s3.amazonaws.com/doc/2006-03-01/",
-					Name:        bucket,
-					Prefix:      prefix,
-					KeyCount:    len(objs),
-					MaxKeys:     maxKeys,
-					IsTruncated: isTrunc,
-					NextToken:   nextTok,
-					Contents:    toListContentsXML(objs),
-				})
-				return
 			}
 			WriteRESTError(w, http.StatusNotImplemented, "NotImplemented", "A header you provided implies functionality that is not implemented.")
 			return
@@ -203,16 +177,162 @@ func (m *Manager) HandleS3REST(w http.ResponseWriter, r *http.Request, region st
 	}
 }
 
+func (m *Manager) handleListBuckets(w http.ResponseWriter, r *http.Request, region string) {
+	prefix := r.URL.Query().Get("prefix")
+	buckets, err := m.ListBucketsInRegion(region, prefix)
+	if err != nil {
+		if errors.Is(err, ErrInvalidRegion) {
+			WriteRESTError(w, http.StatusBadRequest, "InvalidRequest", err.Error())
+			return
+		}
+		WriteRESTError(w, http.StatusInternalServerError, "InternalError", err.Error())
+		return
+	}
+	items := make([]listBucketXML, 0, len(buckets))
+	for _, b := range buckets {
+		items = append(items, listBucketXML{
+			Name:         b.Name,
+			CreationDate: b.CreationDate.UTC().Format("2006-01-02T15:04:05.000Z"),
+			BucketRegion: b.Region,
+		})
+	}
+	writeXML(w, http.StatusOK, listAllMyBucketsResult{
+		Xmlns: s3XMLNS,
+		Owner: aclOwnerXML{ID: defaultCanonicalUser, DisplayName: "twister"},
+		Buckets: listBucketsXML{
+			Bucket: items,
+		},
+	})
+}
+
+func (m *Manager) handleListObjects(w http.ResponseWriter, r *http.Request, region, bucket string, v2 bool) {
+	q := r.URL.Query()
+	encodingType := q.Get("encoding-type")
+	if encodingType != "" && encodingType != "url" {
+		WriteRESTError(w, http.StatusBadRequest, "InvalidArgument", "Invalid Encoding Method specified in Request")
+		return
+	}
+	maxKeys := 1000
+	if s := q.Get("max-keys"); s != "" {
+		if n, err := strconv.Atoi(s); err == nil && n > 0 {
+			maxKeys = n
+		}
+	}
+	if maxKeys > 1000 {
+		maxKeys = 1000
+	}
+	in := ListObjectsInput{
+		Prefix:    q.Get("prefix"),
+		Delimiter: q.Get("delimiter"),
+		MaxKeys:   maxKeys,
+	}
+	if v2 {
+		in.ContinuationToken = q.Get("continuation-token")
+		in.StartAfter = q.Get("start-after")
+	} else {
+		in.Marker = q.Get("marker")
+	}
+	out, err := m.ListObjects(region, bucket, in)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrNoSuchBucket):
+			WriteRESTError(w, http.StatusNotFound, "NoSuchBucket", "The specified bucket does not exist.")
+		case errors.Is(err, ErrInvalidRegion), errors.Is(err, ErrInvalidBucketName):
+			WriteRESTError(w, http.StatusBadRequest, "InvalidRequest", err.Error())
+		case errors.Is(err, ErrInvalidListContinuation):
+			WriteRESTError(w, http.StatusBadRequest, "InvalidArgument", "The continuation token provided is not valid")
+		default:
+			WriteRESTError(w, http.StatusInternalServerError, "InternalError", err.Error())
+		}
+		return
+	}
+
+	prefix := encodeListValue(in.Prefix, encodingType)
+	delimiter := encodeListValue(in.Delimiter, encodingType)
+	contents := toListContentsXML(out.Objects, encodingType)
+	commons := toCommonPrefixesXML(out.CommonPrefixes, encodingType)
+	keyCount := len(contents) + len(commons)
+
+	if v2 {
+		writeXML(w, http.StatusOK, listBucketV2Result{
+			Xmlns:                 s3XMLNS,
+			Name:                  bucket,
+			Prefix:                prefix,
+			Delimiter:             delimiter,
+			KeyCount:              keyCount,
+			MaxKeys:               maxKeys,
+			IsTruncated:           out.IsTruncated,
+			ContinuationToken:     in.ContinuationToken,
+			NextContinuationToken: out.NextContinuationToken,
+			StartAfter:            encodeListValue(in.StartAfter, encodingType),
+			EncodingType:          encodingType,
+			Contents:              contents,
+			CommonPrefixes:        commons,
+		})
+		return
+	}
+	writeXML(w, http.StatusOK, listBucketV1Result{
+		Xmlns:          s3XMLNS,
+		Name:           bucket,
+		Prefix:         prefix,
+		Marker:         encodeListValue(in.Marker, encodingType),
+		NextMarker:     encodeListValue(out.NextMarker, encodingType),
+		Delimiter:      delimiter,
+		MaxKeys:        maxKeys,
+		IsTruncated:    out.IsTruncated,
+		EncodingType:   encodingType,
+		Contents:       contents,
+		CommonPrefixes: commons,
+	})
+}
+
+type listAllMyBucketsResult struct {
+	XMLName xml.Name       `xml:"ListAllMyBucketsResult"`
+	Xmlns   string         `xml:"xmlns,attr"`
+	Owner   aclOwnerXML    `xml:"Owner"`
+	Buckets listBucketsXML `xml:"Buckets"`
+}
+
+type listBucketsXML struct {
+	Bucket []listBucketXML `xml:"Bucket"`
+}
+
+type listBucketXML struct {
+	Name         string `xml:"Name"`
+	CreationDate string `xml:"CreationDate"`
+	BucketRegion string `xml:"BucketRegion,omitempty"`
+}
+
 type listBucketV2Result struct {
-	XMLName     xml.Name         `xml:"ListBucketResult"`
-	Xmlns       string           `xml:"xmlns,attr"`
-	Name        string           `xml:"Name"`
-	Prefix      string           `xml:"Prefix"`
-	KeyCount    int              `xml:"KeyCount"`
-	MaxKeys     int              `xml:"MaxKeys"`
-	IsTruncated bool             `xml:"IsTruncated"`
-	NextToken   string           `xml:"NextContinuationToken,omitempty"`
-	Contents    []listContentXML `xml:"Contents,omitempty"`
+	XMLName               xml.Name          `xml:"ListBucketResult"`
+	Xmlns                 string            `xml:"xmlns,attr"`
+	Name                  string            `xml:"Name"`
+	Prefix                string            `xml:"Prefix"`
+	Delimiter             string            `xml:"Delimiter,omitempty"`
+	KeyCount              int               `xml:"KeyCount"`
+	MaxKeys               int               `xml:"MaxKeys"`
+	IsTruncated           bool              `xml:"IsTruncated"`
+	ContinuationToken     string            `xml:"ContinuationToken,omitempty"`
+	NextContinuationToken string            `xml:"NextContinuationToken,omitempty"`
+	StartAfter            string            `xml:"StartAfter,omitempty"`
+	EncodingType          string            `xml:"EncodingType,omitempty"`
+	Contents              []listContentXML  `xml:"Contents,omitempty"`
+	CommonPrefixes        []commonPrefixXML `xml:"CommonPrefixes,omitempty"`
+}
+
+type listBucketV1Result struct {
+	XMLName        xml.Name          `xml:"ListBucketResult"`
+	Xmlns          string            `xml:"xmlns,attr"`
+	Name           string            `xml:"Name"`
+	Prefix         string            `xml:"Prefix"`
+	Marker         string            `xml:"Marker"`
+	NextMarker     string            `xml:"NextMarker,omitempty"`
+	Delimiter      string            `xml:"Delimiter,omitempty"`
+	MaxKeys        int               `xml:"MaxKeys"`
+	IsTruncated    bool              `xml:"IsTruncated"`
+	EncodingType   string            `xml:"EncodingType,omitempty"`
+	Contents       []listContentXML  `xml:"Contents,omitempty"`
+	CommonPrefixes []commonPrefixXML `xml:"CommonPrefixes,omitempty"`
 }
 
 type listContentXML struct {
@@ -223,16 +343,28 @@ type listContentXML struct {
 	StorageClass string `xml:"StorageClass"`
 }
 
-func toListContentsXML(objs []ListedObject) []listContentXML {
+type commonPrefixXML struct {
+	Prefix string `xml:"Prefix"`
+}
+
+func toListContentsXML(objs []ListedObject, encodingType string) []listContentXML {
 	out := make([]listContentXML, 0, len(objs))
 	for _, o := range objs {
 		out = append(out, listContentXML{
-			Key:          o.Key,
+			Key:          encodeListValue(o.Key, encodingType),
 			LastModified: o.LastModified.UTC().Format("2006-01-02T15:04:05.000Z"),
 			ETag:         o.ETag,
 			Size:         o.Size,
 			StorageClass: "STANDARD",
 		})
+	}
+	return out
+}
+
+func toCommonPrefixesXML(prefixes []string, encodingType string) []commonPrefixXML {
+	out := make([]commonPrefixXML, 0, len(prefixes))
+	for _, p := range prefixes {
+		out = append(out, commonPrefixXML{Prefix: encodeListValue(p, encodingType)})
 	}
 	return out
 }

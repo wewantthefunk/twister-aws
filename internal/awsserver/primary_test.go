@@ -53,6 +53,23 @@ func TestIsS3RESTPath(t *testing.T) {
 	}
 }
 
+func TestPrimaryHandlerListBucketsRequiresAuth(t *testing.T) {
+	h := &PrimaryHandler{
+		Provider: credentials.NewProvider(map[string]string{"ak": "sk"}),
+		S3:       s3buckets.NewManager(t.TempDir()),
+		API:      http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
+	}
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("GET / without SigV4: want 403, got %d %s", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), "AccessDenied") {
+		t.Fatalf("GET / should be S3 ListBuckets, got %s", rr.Body.String())
+	}
+}
+
 func TestPrimaryHandlerMaxS3PutBodyBytes(t *testing.T) {
 	var nilHandler *PrimaryHandler
 	if got := nilHandler.maxS3PutBodyBytes(); got != defaultMaxS3PutBodyBytes {

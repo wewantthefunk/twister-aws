@@ -126,6 +126,70 @@ func TestS3ControlTagging(t *testing.T) {
 	}
 }
 
+func TestListBucketsAndObjects(t *testing.T) {
+	m := NewManager(t.TempDir())
+	rr := s3Do(t, m, http.MethodGet, "/", "")
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "ListAllMyBucketsResult") {
+		t.Fatalf("empty list buckets: %d %s", rr.Code, rr.Body.String())
+	}
+
+	if err := m.CreateBucket(testReg, "ls-buck"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.PutObject(testReg, "ls-buck", "hello.txt", []byte("hello\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.PutObject(testReg, "ls-buck", "dir/nested.txt", []byte("nested\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.PutObject(testReg, "ls-buck", "file(1).txt", []byte("p\n")); err != nil {
+		t.Fatal(err)
+	}
+
+	rr = s3Do(t, m, http.MethodGet, "/", "")
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "<Name>ls-buck</Name>") {
+		t.Fatalf("list buckets: %d %s", rr.Code, rr.Body.String())
+	}
+
+	rr = s3Do(t, m, http.MethodGet, "/ls-buck?list-type=2&prefix=&delimiter=%2F&encoding-type=url", "")
+	body := rr.Body.String()
+	if rr.Code != http.StatusOK {
+		t.Fatalf("list v2: %d %s", rr.Code, body)
+	}
+	for _, want := range []string{
+		"<ListBucketResult",
+		"<Key>hello.txt</Key>",
+		"<Key>file%281%29.txt</Key>",
+		"<Prefix>dir%2F</Prefix>",
+		"<EncodingType>url</EncodingType>",
+		"<Delimiter>%2F</Delimiter>",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("list v2 missing %q in %s", want, body)
+		}
+	}
+	if strings.Contains(body, "<Key>dir/nested.txt</Key>") || strings.Contains(body, "<Key>dir%2Fnested.txt</Key>") {
+		t.Fatalf("delimiter should roll up nested key: %s", body)
+	}
+
+	rr = s3Do(t, m, http.MethodGet, "/ls-buck", "")
+	body = rr.Body.String()
+	if rr.Code != http.StatusOK || !strings.Contains(body, "<Key>dir/nested.txt</Key>") {
+		t.Fatalf("list v1: %d %s", rr.Code, body)
+	}
+
+	rr = s3Do(t, m, http.MethodGet, "/ls-buck?prefix=dir/", "")
+	body = rr.Body.String()
+	if rr.Code != http.StatusOK || !strings.Contains(body, "<Key>dir/nested.txt</Key>") || strings.Contains(body, "<Key>hello.txt</Key>") {
+		t.Fatalf("list prefix: %d %s", rr.Code, body)
+	}
+
+	rr = s3Do(t, m, http.MethodGet, "/missing-buck?list-type=2", "")
+	if rr.Code != http.StatusNotFound || !strings.Contains(rr.Body.String(), "NoSuchBucket") {
+		t.Fatalf("missing bucket list: %d %s", rr.Code, rr.Body.String())
+	}
+}
+
 func TestBucketSubresourceMissing(t *testing.T) {
 	m := NewManager(t.TempDir())
 	rr := s3Do(t, m, http.MethodGet, "/no-such-buck?acl", "")
