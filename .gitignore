@@ -33,6 +33,7 @@ go.work.sum
 *.csv
 *.pid
 *.pem
+console.password
 
 data/server.json
 data/buckets/

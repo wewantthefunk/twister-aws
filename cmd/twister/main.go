@@ -182,7 +182,7 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", awsserver.Health)
 	mux.HandleFunc("/refresh", ref.Refresh)
-	if err := mountConsole(mux, cfg, ref, provider, data, secretsCSVPath, pstore, parametersCSVPath, iamSvc, s3mgr, sqsSvc, lambdaSvc, ec2Svc); err != nil {
+	if err := mountConsole(mux, cfg, dataPath, ref, provider, data, secretsCSVPath, pstore, parametersCSVPath, iamSvc, s3mgr, sqsSvc, lambdaSvc, ec2Svc); err != nil {
 		log.Fatal(err)
 	}
 	mux.Handle("/", &awsserver.PrimaryHandler{
@@ -213,6 +213,8 @@ func consoleDisabled(cfg config.Server) bool {
 	return v == "0" || v == "off" || v == "false" || v == "disabled"
 }
 
+const consolePasswordFile = "console.password"
+
 func generateConsolePassword() (string, error) {
 	const alphabet = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 	b := make([]byte, 20)
@@ -226,9 +228,58 @@ func generateConsolePassword() (string, error) {
 	return string(out), nil
 }
 
+// loadOrCreateConsolePassword reuses a persisted generated password when the file
+// exists and meets policy; otherwise it creates a new password and writes it.
+func loadOrCreateConsolePassword(path string) (password string, created bool, err error) {
+	b, err := os.ReadFile(path)
+	if err == nil {
+		password = strings.TrimSpace(string(b))
+		if console.PasswordMeetsPolicy(password) {
+			return password, false, nil
+		}
+		log.Printf("console password file %s is invalid; generating a new password", path)
+	} else if !os.IsNotExist(err) {
+		return "", false, err
+	}
+	password, err = generateConsolePassword()
+	if err != nil {
+		return "", false, err
+	}
+	if err := writeConsolePasswordFile(path, password); err != nil {
+		return "", false, err
+	}
+	return password, true, nil
+}
+
+func writeConsolePasswordFile(path, password string) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, "console-password-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer func() { _ = os.Remove(tmpPath) }()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.WriteString(password + "\n"); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, path)
+}
+
 func mountConsole(
 	mux *http.ServeMux,
 	cfg config.Server,
+	dataPath string,
 	ref *awsserver.Refresher,
 	provider *credentials.Provider,
 	secrets *secretstore.Store,
@@ -247,13 +298,14 @@ func mountConsole(
 	}
 	password := strings.TrimSpace(getenvFirst([]string{"TWISTER_CONSOLE_PASSWORD"}, cfg.ConsolePassword))
 	generated := false
+	passwordFile := ""
 	if password == "" {
+		passwordFile = config.ResolveWithDataPath(dataPath, consolePasswordFile)
 		var err error
-		password, err = generateConsolePassword()
+		password, generated, err = loadOrCreateConsolePassword(passwordFile)
 		if err != nil {
-			return fmt.Errorf("generate console password: %w", err)
+			return fmt.Errorf("console password: %w", err)
 		}
-		generated = true
 	}
 	if !console.PasswordMeetsPolicy(password) {
 		return fmt.Errorf("console password must be at least 12 characters (set TWISTER_CONSOLE_PASSWORD)")
@@ -276,9 +328,13 @@ func mountConsole(
 	port := config.ListenPort(cfg.ListenAddress)
 	if generated {
 		fmt.Fprintf(os.Stdout, "Twister console: http://127.0.0.1:%s/console/  password: %s\n", port, password)
+		fmt.Fprintf(os.Stdout, "Saved generated console password to %s\n", passwordFile)
 		fmt.Fprintf(os.Stdout, "Set TWISTER_CONSOLE_PASSWORD to choose a password, or TWISTER_CONSOLE=off to disable the console.\n")
 	} else {
 		fmt.Fprintf(os.Stdout, "Twister console: http://127.0.0.1:%s/console/\n", port)
+		if passwordFile != "" {
+			fmt.Fprintf(os.Stdout, "Console password loaded from %s\n", passwordFile)
+		}
 	}
 	return nil
 }

@@ -3,7 +3,7 @@
 #   make run     — run detached; host path from `mapPath` → /app. If `DOCKER_SOCK` is a socket (default
 #     /var/run/docker.sock when unset), it is bind-mounted so EC2/Lambda can use the host Docker engine.
 #     Disable: `make run DOCKER_SOCK=`
-#     Console: http://127.0.0.1:$(PORT)/console/  (password from TWISTER_CONSOLE_PASSWORD, or printed in container logs)
+#     Console: http://127.0.0.1:$(PORT)/console/  (password from TWISTER_CONSOLE_PASSWORD, or persisted in the data volume)
 #   make stop    — stop any **running** container created from this image (IMAGE:TAG)
 #   make test    — run Go unit tests (go test ./...)
 #

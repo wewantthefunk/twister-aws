@@ -1,7 +1,7 @@
 # Twister: production image with persistent data under /app (mount a volume there).
 # Build:  docker build -t twister .   or   make build
 # Run:    docker run -p 8080:8080 -v /path/to/data:/app twister
-# Console: http://127.0.0.1:8080/console/  (password from TWISTER_CONSOLE_PASSWORD, or printed once in container logs)
+# Console: http://127.0.0.1:8080/console/  (password from TWISTER_CONSOLE_PASSWORD, or persisted in /app/console.password)
 # For EC2/Lambda from *inside* this image: `make run` mounts the host socket when `DOCKER_SOCK` exists (default path below). Or `docker run … -v /var/run/docker.sock:…` manually.
 # Bind mounts: host files are owned by a host user. The image defaults to USER twister (10001) for
 # non-bind runs; for a project dir mount, use a matching UID/GID, e.g.  make run  (uses your id)
