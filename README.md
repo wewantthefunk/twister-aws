@@ -13,6 +13,7 @@ Run commands from the **repository root** so relative paths resolve.
 | `docs/LAMBDA.md` | **Lambda** feature: Docker requirement, `lambdaDataPath` / **`TWISTER_LAMBDA_DATA_PATH`**, `aws lambda` CLI, SQS → Lambda (dequeue trigger) |
 | `cmd/twister/` | `main` — compose config, credentials, `awsserver` routes, and listen |
 | `internal/awsserver/` | **SigV4**; `PrimaryHandler` routes **S3** `GET`/`HEAD`/`PUT`/`DELETE` on `/bucket/...`, S3 Control tagging on `/v20180820/...`, **Lambda** rest-json paths, then `POST /` to JSON **1.1**, **IAM/EC2/SQS** form APIs, or **Lambda** |
+| `internal/readme/` | Serves the repository **`README.md`** at **`/readme`** (plain text) and **`/readme.html`** (HTML) |
 | `internal/s3buckets/` | **S3** bucket operations as directories under **`s3DataPath`** (default **`buckets`**) |
 | `internal/sqs/` | **SQS** queue files under **`sqsDataPath`** (default **`sqs`**) and optional post-dequeue hook to **`internal/lambda`** |
 | `internal/lambda/` | **Lambda** rest-json and JSON 1.1 API subset (`lambda` / **`Lambda_20150331`**) — registry on disk, **Docker** `run` per invoke |
@@ -53,8 +54,10 @@ Add another JSON 1.1 product by implementing `Service` and passing it to `awsser
 
 ### Admin HTTP routes (not AWS)
 
-- **`GET` / **`HEAD` `/health`** — liveness; **`200`** with body `ok` (plain text).
-- **`GET` / **`POST` `/refresh`** — reread **`credentials.csv`**, **`secrets.csv`**, **`secrets.json`**, **`parameters.csv`**, and **`parameters.json`** from the same resolved paths as process startup (including `TWISTER_*` overrides), clear in-memory state, reload, then apply **seed defaults** for demo secret names that have no row in any region (same order as startup). Also reloads **`internal/ec2`** **`state.json`** when EC2 is enabled. Response is JSON: `ok`, `accessKeys`, `secrets`, `parameters`, and the paths used. **Not authenticated** — only use on trusted networks or protect with a reverse proxy / firewall.
+- **`GET`** / **`HEAD`** `/health` — liveness; **`200`** with body `ok` (plain text).
+- **`GET`** / **`HEAD`** `/readme` — this **`README.md`** as UTF-8 plain text. **Not authenticated**.
+- **`GET`** / **`HEAD`** `/readme.html` — the same **`README.md`** rendered as HTML. **Not authenticated**.
+- **`GET`** / **`POST`** `/refresh` — reread **`credentials.csv`**, **`secrets.csv`**, **`secrets.json`**, **`parameters.csv`**, and **`parameters.json`** from the same resolved paths as process startup (including `TWISTER_*` overrides), clear in-memory state, reload, then apply **seed defaults** for demo secret names that have no row in any region (same order as startup). Also reloads **`internal/ec2`** **`state.json`** when EC2 is enabled. Response is JSON: `ok`, `accessKeys`, `secrets`, `parameters`, and the paths used. **Not authenticated** — only use on trusted networks or protect with a reverse proxy / firewall.
 - **`/console/`** — authenticated **web management console** for local development. See § **Management console** below.
 
 ## Run
@@ -563,7 +566,7 @@ In **Docker**, mount your data directory to **`/app`**: the default bucket root 
 Twister can **create**, **invoke**, and **list** function definitions that point at **container images**; each invoke runs `docker run` with the event JSON on **stdin** and reads the result from **stdout** (not full AWS parity — see the doc).
 
 - **Full instructions:** **`docs/LAMBDA.md`** (docker CLI, `TWISTER_LAMBDA_DATA_PATH`, `create-function` / `invoke`, **event source mapping** for SQS, and the v1 “invoke after dequeue” behavior for **S3 → SQS → Lambda** style flows).
-- **Credential scope** for the CLI: **`lambda`**. Current AWS CLI uses rest-json URLs under `/2015-03-31/`. JSON 1.1 clients can still send **`X-Amz-Target`** with the **`Lambda_20150331.***` prefix.
+- **Credential scope** for the CLI: **`lambda`**. Current AWS CLI uses rest-json URLs under `/2015-03-31/`. JSON 1.1 clients can still send **`X-Amz-Target`** with the **`Lambda_20150331.*`** prefix.
 
 ## Docker (Makefile)
 

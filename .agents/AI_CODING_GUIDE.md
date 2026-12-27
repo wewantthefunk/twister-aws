@@ -19,7 +19,7 @@ When adding a feature, prefer matching **AWS’s documented** request/response s
 
 | Area | Pattern |
 |------|--------|
-| **Entry** | `cmd/twister` — `main` wires `config`, `credentials`, `secretstore`, `paramstore`, `s3buckets`, `awsserver` (`PrimaryHandler` + `Router`), mux (`/` + `/health` + `/refresh`), `net/http.Server`. |
+| **Entry** | `cmd/twister` — `main` wires `config`, `credentials`, `secretstore`, `paramstore`, `s3buckets`, `awsserver` (`PrimaryHandler` + `Router`), mux (`/` + `/health` + `/refresh` + `/readme` + `/readme.html`), `net/http.Server`. |
 | **Libraries** | `internal/*` — not importable as an external module API; all product logic lives here. |
 | **Configuration** | `server.json` + env (see `README.md`). `config.ResolveWithDataPath` for basenames + `dataPath`. |
 | **Auth** | `credentials.Provider` + CSV allowlist; `sigv4.Verify` uses the **signing service** in the credential scope (`secretsmanager`, `ssm`, `s3`, `sqs`, `lambda`, `iam`, `ec2`, `sts`, …). For JSON 1.1, the scope must **match** the `X-Amz-Target` service prefix (after canonicalization). |
@@ -29,6 +29,7 @@ When adding a feature, prefer matching **AWS’s documented** request/response s
 | **Secret files** | **Load order (same for `/refresh`):** `secrets.csv` (primary), then optional **`secrets.json`** (overrides (region, name)), then **seed defaults** for missing demo names. `secrets.json` can be absent. |
 | **Parameter files** | Same idea: `parameters.csv` then optional **`parameters.json`** (overrides (region, name)); no seed. See **README** and `paramstore` / `ssm` packages. |
 | **Health** | `GET/HEAD /health` — no auth, plain `ok` body for orchestration. |
+| **README** | `GET/HEAD /readme` (plain text) and `/readme.html` (HTML) — no auth; serves the embedded repository `README.md` (`internal/readme`). |
 | **Console** | `/console/` — authenticated web management UI (`internal/console`). Session cookie + CSRF; not part of the AWS SigV4 data plane. |
 | **Refresh** | `GET/POST /refresh` — reload credentials, secret store, parameter store, **IAM** `iam.json`, and **EC2** `state.json` from disk; extend `awsserver.Refresher` when new file-backed state exists. |
 | **Container** | `Dockerfile` — multi-stage, static binary (console UI embedded), `TWISTER_DATA_PATH=/app`, non-root `twister` user. **`make run`** uses **`mapPath`** from `server.json` (and `go run ./cmd/mappath`) to bind-mount a host path to `/app` — not the repo root by default; see `README.md`. Console is on the same published port at `/console/`. |

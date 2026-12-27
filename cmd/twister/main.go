@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/christian/twister"
 	"github.com/christian/twister/internal/awsserver"
 	"github.com/christian/twister/internal/config"
 	"github.com/christian/twister/internal/console"
@@ -20,6 +21,7 @@ import (
 	"github.com/christian/twister/internal/iam"
 	"github.com/christian/twister/internal/lambda"
 	"github.com/christian/twister/internal/paramstore"
+	"github.com/christian/twister/internal/readme"
 	"github.com/christian/twister/internal/s3buckets"
 	"github.com/christian/twister/internal/secretsmanager"
 	"github.com/christian/twister/internal/secretstore"
@@ -182,6 +184,8 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", awsserver.Health)
 	mux.HandleFunc("/refresh", ref.Refresh)
+	mux.HandleFunc("/readme", readme.Plain(twister.ReadmeMarkdown))
+	mux.HandleFunc("/readme.html", readme.HTML(twister.ReadmeMarkdown))
 	if err := mountConsole(mux, cfg, dataPath, ref, provider, data, secretsCSVPath, pstore, parametersCSVPath, iamSvc, s3mgr, sqsSvc, lambdaSvc, ec2Svc); err != nil {
 		log.Fatal(err)
 	}

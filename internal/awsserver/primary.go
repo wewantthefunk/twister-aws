@@ -212,7 +212,7 @@ func isS3ControlMethod(method string) bool {
 }
 
 func isS3RESTPath(p string) bool {
-	if p == "/health" || p == "/refresh" || p == "/console" || strings.HasPrefix(p, "/console/") {
+	if p == "/health" || p == "/refresh" || p == "/readme" || p == "/readme.html" || p == "/console" || strings.HasPrefix(p, "/console/") {
 		return false
 	}
 	if len(p) < 2 || p[0] != '/' {
