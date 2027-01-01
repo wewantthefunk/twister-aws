@@ -28,7 +28,7 @@ Run commands from the **repository root** so relative paths resolve.
 | `internal/secretsmanager/` | **AWS Secrets Manager** API (`GetSecretValue`, `CreateSecret`, `DescribeSecret`, `PutSecretValue`, `UpdateSecret`, `DeleteSecret`, tags and resource policy) |
 | `internal/paramstore/` | In-memory **SSM parameters**; loads **`parameters.csv`** (and optional `parameters.json`) at startup |
 | `internal/ssm/` | **AWS SSM** Parameter Store–style API (`GetParameter`, `PutParameter`, `DeleteParameter`, `DescribeParameters`, parameter tags) |
-| `test/test-aws-cli.sh` | Smoke test (waits for a running Twister; AWS CLI **Secrets Manager** + **SSM**; needs the rows listed under **Test with AWS CLI**) |
+| `test/test-aws-cli.sh` | Smoke test (waits for a running Twister; AWS CLI **Secrets Manager** + **SSM**, using temporary data) |
 | `test/test-lambda-cli.sh` | Lambda smoke: **`docker build`** ( **`test/Dockerfile.lambda-smoke`** ), `aws lambda create-function` + `invoke` + delete |
 | `test/get_secret_boto3.py` | **Python + boto3** example: `get-secret-value` to stdout |
 | `test/get_parameter_boto3.py` | **Python + boto3** example: SSM `get-parameter` value to stdout |
@@ -196,7 +196,7 @@ aws sts get-caller-identity \
   --region us-east-1
 ```
 
-**Shortcut:** from the repo root, **`eval "$(make initial)"`** runs **`aws iam create-access-key`** against Twister (default **`http://localhost:8080`**; override **`TWISTER_ENDPOINT`**, **`PORT`**, or **`AWS_REGION`** in the Makefile / environment) and prints **`export AWS_ACCESS_KEY_ID=…`** and **`export AWS_SECRET_ACCESS_KEY=…`**, which **`eval`** applies to your current shell so the next CLI calls use the new pair. **It first deletes `credentials.csv` and `data/credentials.csv`**, so any existing keys stop working.
+**Shortcut:** from the repo root, **`eval "$(make initial)"`** runs **`aws iam create-access-key`** against Twister (default **`http://localhost:8080`**; override **`TWISTER_ENDPOINT`**, **`PORT`**, or **`AWS_REGION`** in the Makefile / environment) and prints **`export AWS_ACCESS_KEY_ID=…`** and **`export AWS_SECRET_ACCESS_KEY=…`**, which **`eval`** applies to your current shell so the next CLI calls use the new pair. The first key needs no credentials. If Twister already has keys, the call is signed with your current AWS credentials, which must match one of them. Existing keys keep working.
 
 **First run with no `credentials.csv`:** run the same `aws iam create-access-key` with **`--endpoint-url`**; the local CLI profile can be any long-term key pair (they are not checked until after the first key is stored). The response is XML (`text/xml`) like the [CreateAccessKey](https://docs.aws.amazon.com/IAM/latest/APIReference/API_CreateAccessKey.html) API. New keys work immediately for subsequent SigV4 calls because the in-memory allowlist is updated and the CSV on disk is replaced atomically.
 
@@ -303,7 +303,7 @@ my-app-db,us-west-2,"super-secret",2020-01-02T03:04:05Z,
 
 Use a **matching** `--region` (it must match the region used when the request is signed, usually your CLI default or `AWS_REGION`).
 
-With Twister running and your **`AWS_ACCESS_KEY_ID`** / **`AWS_SECRET_ACCESS_KEY`** exported, **`./test/test-aws-cli.sh`** waits for `:8080`, then reads the secret **`other-secret`** in `us-west-1` and the parameter **`/twister/demo`** in `us-east-1`. Create both first; they are not in the repository.
+With Twister running and your **`AWS_ACCESS_KEY_ID`** / **`AWS_SECRET_ACCESS_KEY`** exported, **`./test/test-aws-cli.sh`** waits for `:8080`, then creates, reads and deletes a temporary secret and parameter in `us-east-1`.
 
 Manual equivalent — these exports are the **client** credentials the CLI uses to sign; they must match a row in **`credentials.csv`** on the **server** host:
 
@@ -574,9 +574,10 @@ Twister can **create**, **invoke**, and **list** function definitions that point
 
 - **`make build`** — build the `twister` image.
 - **`make run`** — start a **detached** container; the host path comes from the **`mapPath`** value in `server.json` (override which file to read with **`SERVER_JSON=path`**, e.g. `make run SERVER_JSON=server.json`). That path is mounted at **`/app`**; `TWISTER_DATA_PATH` in the image is `/app`. Use an absolute `mapPath` or a value relative to your shell’s current directory when you invoke `make` (e.g. **`data`** for `./data` when building from the repo root). Put **`server.json`**, `credentials.csv`, and other data files in that directory as needed (copy the root **`server.json`** as a starting point; without one, the same defaults apply). For **EC2** / **Lambda**, **`make run`** **auto-mounts** the host Docker socket when **`DOCKER_SOCK`** (default **`/var/run/docker.sock`**) exists; use **`make run DOCKER_SOCK=`** to skip (see § **EC2 emulation**). After start, open **`http://127.0.0.1:8080/console/`**. If **`TWISTER_CONSOLE_PASSWORD`** is set in the host environment, `make run` passes it into the container; otherwise Twister reuses **`console.password`** on the mounted data volume, or generates and saves one on first start. `make run` prints the startup line from container logs.
-- **Docker without Make:** `docker build -t twister .` then `docker run --rm -p 8080:8080 -v "$PWD/data:/app" --user "$(id -u):$(id -g)" -e TWISTER_CONSOLE_PASSWORD='choose-a-long-password' twister`. Read a generated password with `docker logs <container>`.
+- **Docker without Make, keeping data in a Docker volume:** `docker build -t twister .` then `docker run --rm -p 8080:8080 -v twister-data:/app twister`.
+- **Docker without Make, using a folder on your computer:** `docker build -t twister .` then `docker run --rm -p 8080:8080 -v "$PWD/data:/app" --user "$(id -u):$(id -g)" -e TWISTER_CONSOLE_PASSWORD='choose-a-long-password' twister`. Read a generated password with `docker logs <container>`.
 - **`make stop`** — stop running container(s) from this image.
-- **`make initial`** — call **`aws iam create-access-key`** on Twister and print **`export`** lines for the new key; **deletes `credentials.csv` and `data/credentials.csv` first**; use **`eval "$(make initial)"`** to set **`AWS_ACCESS_KEY_ID`** and **`AWS_SECRET_ACCESS_KEY`** in your shell (requires AWS CLI and a running Twister; see IAM section above for empty-allowlist behavior).
+- **`make initial`** — call **`aws iam create-access-key`** on Twister and print **`export`** lines for the new key; existing keys are kept; use **`eval "$(make initial)"`** to set **`AWS_ACCESS_KEY_ID`** and **`AWS_SECRET_ACCESS_KEY`** in your shell (requires AWS CLI and a running Twister; see IAM section above for empty-allowlist behavior).
 - On SELinux (e.g. Fedora), the run recipe adds the volume **`:z`** flag so the mount is readable. Process `--user` matches your host `uid:gid` for file permissions; see the Makefile for details.
 
 ## Tests

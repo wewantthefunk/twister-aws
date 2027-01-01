@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Smoke test: server loads credentials.csv; AWS CLI must use a key pair that exists there.
+# Smoke test: create, read and delete a temporary secret and parameter on a running Twister.
+# Server loads credentials.csv; AWS CLI must use a key pair that exists there.
 # The CLI signs with whatever credentials you export (or your profile); the server only
 # sees the access key in Authorization and verifies the signature using the CSV secret.
 set -euo pipefail
@@ -29,14 +30,34 @@ fi
 # set -u: use :- default so an unset key does not trip nounset; export AWS_* first if you rely on them.
 echo "AWS CLI signing: AWS_ACCESS_KEY_ID='${AWS_ACCESS_KEY_ID:-}' (export to match a row in ${ROOT}/credentials.csv)" >&2
 
-aws secretsmanager get-secret-value \
-  --secret-id other-secret \
-  --endpoint-url http://localhost:8080 \
-  --region us-west-1
+export AWS_PAGER=""
+ENDPOINT="http://localhost:8080"
+REGION="us-east-1"
+NAME="twister-smoke-$$"
+VALUE="smoke-value"
 
-# SigV4 scope must be ssm (not secretsmanager) for this call.
-aws ssm get-parameter \
-  --name /twister/demo \
-  --endpoint-url http://localhost:8080 \
-  --region us-east-1
+sm() { aws secretsmanager "$@" --endpoint-url "${ENDPOINT}" --region "${REGION}"; }
+# SigV4 scope must be ssm (not secretsmanager) for these calls.
+ssm() { aws ssm "$@" --endpoint-url "${ENDPOINT}" --region "${REGION}"; }
 
+cleanup() {
+  sm delete-secret --secret-id "${NAME}" --force-delete-without-recovery >/dev/null 2>&1 || true
+  ssm delete-parameter --name "/${NAME}" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+expect() {
+  if [[ "$2" != "${VALUE}" ]]; then
+    echo "error: $1 returned '$2', expected '${VALUE}'" >&2
+    exit 1
+  fi
+  echo "ok: $1"
+}
+
+sm create-secret --name "${NAME}" --secret-string "${VALUE}" >/dev/null
+got="$(sm get-secret-value --secret-id "${NAME}" --query SecretString --output text)"
+expect "Secrets Manager" "${got}"
+
+ssm put-parameter --name "/${NAME}" --type String --value "${VALUE}" >/dev/null
+got="$(ssm get-parameter --name "/${NAME}" --query Parameter.Value --output text)"
+expect "SSM Parameter Store" "${got}"

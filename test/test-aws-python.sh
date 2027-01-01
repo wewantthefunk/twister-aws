@@ -55,8 +55,32 @@ fi
 . .venv/bin/activate
 pip install --disable-pip-version-check -q -r "${ROOT}/test/requirements.txt"
 
-echo "=== get_secret_value (us-west-1, other-secret) ===" >&2
-"${ROOT}/test/get_secret_boto3.py" --endpoint-url http://127.0.0.1:8080 --secret-id other-secret --region us-west-1
+ENDPOINT="http://127.0.0.1:8080"
+REGION="us-east-1"
+NAME="twister-smoke-$$"
 
-echo "=== get_parameter (us-east-1, /twister/demo) ===" >&2
-"${ROOT}/test/get_parameter_boto3.py" --endpoint-url http://127.0.0.1:8080 --name /twister/demo --region us-east-1
+# Create or delete the temporary secret and parameter that the example scripts read.
+fixtures() {
+  python3 - "$1" "${ENDPOINT}" "${REGION}" "${NAME}" <<'PY'
+import sys
+import boto3
+
+action, endpoint, region, name = sys.argv[1:]
+sm = boto3.client("secretsmanager", endpoint_url=endpoint, region_name=region)
+ssm = boto3.client("ssm", endpoint_url=endpoint, region_name=region)
+if action == "create":
+    sm.create_secret(Name=name, SecretString="smoke-value")
+    ssm.put_parameter(Name=f"/{name}", Value="smoke-value", Type="String")
+else:
+    sm.delete_secret(SecretId=name, ForceDeleteWithoutRecovery=True)
+    ssm.delete_parameter(Name=f"/{name}")
+PY
+}
+trap 'fixtures delete >/dev/null 2>&1 || true' EXIT
+fixtures create
+
+echo "=== get_secret_value (${REGION}, ${NAME}) ===" >&2
+"${ROOT}/test/get_secret_boto3.py" --endpoint-url "${ENDPOINT}" --secret-id "${NAME}" --region "${REGION}"
+
+echo "=== get_parameter (${REGION}, /${NAME}) ===" >&2
+"${ROOT}/test/get_parameter_boto3.py" --endpoint-url "${ENDPOINT}" --name "/${NAME}" --region "${REGION}"
