@@ -20,3 +20,19 @@ jobs:
           cache: false  # no dependencies, so there is no go.sum to key a cache on
       - run: go vet ./...
       - run: go test ./...
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t twister .
+      - name: Start the image, create keys and use them
+        run: |
+          docker run -d --name twister -p 127.0.0.1:8080:8080 twister
+          curl --silent --show-error --fail --retry 20 --retry-delay 1 --retry-all-errors http://localhost:8080/health
+          eval "$(make initial)"
+          ./test/test-aws-cli.sh
+          second="$(make initial)"  # adds a second key; the first must keep working
+          test -n "$second"
+          ./test/test-aws-cli.sh
