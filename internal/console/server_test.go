@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/christian/twister/internal/secretstore"
+	"github.com/wewantthefunk/twister-aws/internal/secretstore"
 )
 
 func testServer(t *testing.T) *Server {

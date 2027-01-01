@@ -25,7 +25,7 @@ FROM alpine:3.20
 
 LABEL org.opencontainers.image.title="Twister" \
 	org.opencontainers.image.description="Local HTTP service compatible with AWS CLI/SDK SigV4 (e.g. Secrets Manager, IAM). Dev guide: .agents/AI_CODING_GUIDE.md in the source tree." \
-	org.opencontainers.image.source="https://github.com/christian/twister"
+	org.opencontainers.image.source="https://github.com/wewantthefunk/twister-aws"
 
 RUN apk add --no-cache ca-certificates docker-cli \
 	&& addgroup -S -g 10001 twister \

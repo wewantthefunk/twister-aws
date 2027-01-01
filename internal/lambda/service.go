@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/christian/twister/internal/awsserver"
-	"github.com/christian/twister/internal/s3buckets"
-	"github.com/christian/twister/internal/sqs"
+	"github.com/wewantthefunk/twister-aws/internal/awsserver"
+	"github.com/wewantthefunk/twister-aws/internal/s3buckets"
+	"github.com/wewantthefunk/twister-aws/internal/sqs"
 )
 
 // Service implements awsserver.Service for the Lambda JSON API (X-Amz-Target Lambda_20150331.*).

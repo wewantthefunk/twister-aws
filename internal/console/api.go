@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/christian/twister/internal/paramstore"
-	"github.com/christian/twister/internal/secretstore"
+	"github.com/wewantthefunk/twister-aws/internal/paramstore"
+	"github.com/wewantthefunk/twister-aws/internal/secretstore"
 )
 
 func (s *Server) routeAPI(w http.ResponseWriter, r *http.Request) {

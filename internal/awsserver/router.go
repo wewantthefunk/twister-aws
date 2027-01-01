@@ -9,11 +9,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/christian/twister/internal/credentials"
-	"github.com/christian/twister/internal/ec2"
-	"github.com/christian/twister/internal/iam"
-	"github.com/christian/twister/internal/sqs"
-	"github.com/christian/twister/internal/sts"
+	"github.com/wewantthefunk/twister-aws/internal/credentials"
+	"github.com/wewantthefunk/twister-aws/internal/ec2"
+	"github.com/wewantthefunk/twister-aws/internal/iam"
+	"github.com/wewantthefunk/twister-aws/internal/sqs"
+	"github.com/wewantthefunk/twister-aws/internal/sts"
 )
 
 // Service is one AWS “service” namespace (e.g. secretsmanager, ssm) handling operations named in X-Amz-Target: service.Operation.

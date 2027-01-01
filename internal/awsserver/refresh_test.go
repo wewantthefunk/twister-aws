@@ -7,9 +7,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/christian/twister/internal/credentials"
-	"github.com/christian/twister/internal/paramstore"
-	"github.com/christian/twister/internal/secretstore"
+	"github.com/wewantthefunk/twister-aws/internal/credentials"
+	"github.com/wewantthefunk/twister-aws/internal/paramstore"
+	"github.com/wewantthefunk/twister-aws/internal/secretstore"
 )
 
 func TestRefresher_Refresh(t *testing.T) {

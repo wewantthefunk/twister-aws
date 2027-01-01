@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/christian/twister/internal/awsserver"
-	"github.com/christian/twister/internal/secretstore"
+	"github.com/wewantthefunk/twister-aws/internal/awsserver"
+	"github.com/wewantthefunk/twister-aws/internal/secretstore"
 )
 
 // Service implements AWS Secrets Manager JSON API operations for this emulator.

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/christian/twister/internal/credentials"
-	"github.com/christian/twister/internal/s3buckets"
+	"github.com/wewantthefunk/twister-aws/internal/credentials"
+	"github.com/wewantthefunk/twister-aws/internal/s3buckets"
 )
 
 // LambdaREST handles Lambda rest-json requests after SigV4 verification.

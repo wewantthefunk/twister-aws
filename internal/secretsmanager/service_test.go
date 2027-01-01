@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/christian/twister/internal/awsserver"
-	"github.com/christian/twister/internal/secretstore"
+	"github.com/wewantthefunk/twister-aws/internal/awsserver"
+	"github.com/wewantthefunk/twister-aws/internal/secretstore"
 )
 
 func testCSV(t *testing.T) string {

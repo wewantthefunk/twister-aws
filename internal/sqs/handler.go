@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/christian/twister/internal/s3buckets"
+	"github.com/wewantthefunk/twister-aws/internal/s3buckets"
 )
 
 const (

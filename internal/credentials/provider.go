@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/christian/twister/internal/sigv4"
+	"github.com/wewantthefunk/twister-aws/internal/sigv4"
 )
 
 // Provider holds valid access key id → secret access key pairs used to verify SigV4 on every request.

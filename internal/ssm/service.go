@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/christian/twister/internal/awsserver"
-	"github.com/christian/twister/internal/paramstore"
+	"github.com/wewantthefunk/twister-aws/internal/awsserver"
+	"github.com/wewantthefunk/twister-aws/internal/paramstore"
 )
 
 // Service implements SSM (Parameter Store) JSON 1.1 for selected operations.

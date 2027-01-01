@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/christian/twister/internal/s3buckets"
+	"github.com/wewantthefunk/twister-aws/internal/s3buckets"
 )
 
 // EventSourceMapping is a row compatible with a subset of AWS event source mapping.

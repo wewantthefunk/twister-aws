@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/christian/twister/internal/credentials"
-	"github.com/christian/twister/internal/s3buckets"
+	"github.com/wewantthefunk/twister-aws/internal/credentials"
+	"github.com/wewantthefunk/twister-aws/internal/s3buckets"
 )
 
 type stubLambdaREST struct{}

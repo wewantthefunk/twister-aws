@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/christian/twister/internal/credentials"
-	"github.com/christian/twister/internal/iam"
+	"github.com/wewantthefunk/twister-aws/internal/credentials"
+	"github.com/wewantthefunk/twister-aws/internal/iam"
 )
 
 type stubSvc struct{ name string }

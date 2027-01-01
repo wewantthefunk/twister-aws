@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/christian/twister/internal/awsserver"
+	"github.com/wewantthefunk/twister-aws/internal/awsserver"
 )
 
 func TestJSONCreateGetDeleteFunction(t *testing.T) {
