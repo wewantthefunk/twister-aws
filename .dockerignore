@@ -13,9 +13,8 @@
 *.test
 /vendor/
 
-# Docs (not needed in image). README.md is embedded into the binary.
+# Docs (not needed in image). docs/GUIDE.md is embedded into the binary, so docs/ must stay in the build.
 *.md
-!README.md
 LICENSE
 
 # Docker

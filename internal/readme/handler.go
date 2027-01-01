@@ -38,14 +38,14 @@ const htmlPageSuffix = `</main>
 </html>
 `
 
-// Plain serves README.md as UTF-8 plain text on GET or HEAD /readme.
+// Plain serves the embedded guide as UTF-8 plain text on GET or HEAD /readme.
 func Plain(md []byte) http.HandlerFunc {
 	return serve(md, "text/plain; charset=utf-8", func(md []byte) []byte {
 		return md
 	})
 }
 
-// HTML serves README.md rendered as HTML on GET or HEAD /readme.html.
+// HTML serves the embedded guide rendered as HTML on GET or HEAD /readme.html.
 func HTML(md []byte) http.HandlerFunc {
 	return serve(md, "text/html; charset=utf-8", func(md []byte) []byte {
 		body := MarkdownToHTML(string(md))

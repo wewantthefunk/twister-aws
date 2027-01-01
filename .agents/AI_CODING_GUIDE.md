@@ -21,23 +21,23 @@ When adding a feature, prefer matching **AWS’s documented** request/response s
 |------|--------|
 | **Entry** | `cmd/twister` — `main` wires `config`, `credentials`, `secretstore`, `paramstore`, `s3buckets`, `awsserver` (`PrimaryHandler` + `Router`), mux (`/` + `/health` + `/refresh` + `/readme` + `/readme.html`), `net/http.Server`. |
 | **Libraries** | `internal/*` — not importable as an external module API; all product logic lives here. |
-| **Configuration** | `server.json` + env (see `README.md`). `config.ResolveWithDataPath` for basenames + `dataPath`. |
+| **Configuration** | `server.json` + env (see `docs/GUIDE.md`). `config.ResolveWithDataPath` for basenames + `dataPath`. |
 | **Auth** | `credentials.Provider` + CSV allowlist; `sigv4.Verify` uses the **signing service** in the credential scope (`secretsmanager`, `ssm`, `s3`, `sqs`, `lambda`, `iam`, `ec2`, `sts`, …). For JSON 1.1, the scope must **match** the `X-Amz-Target` service prefix (after canonicalization). |
 | **HTTP routing** | `internal/awsserver.PrimaryHandler` routes **Lambda** rest-json and S3 REST first; `Router` then reads the body, verifies SigV4, and by scope sends **IAM** / **EC2** / **SQS** / **STS** form handlers or **JSON 1.1** `X-Amz-Target` to `awsserver.Service` implementations. |
 | **Service modules** | One package per “AWS product” surface (e.g. `internal/secretsmanager`, `internal/ssm`, `internal/iam`, `internal/ec2`); implement `awsserver.Service` for JSON 1.1 products; IAM/EC2/SQS Query stay separate from JSON 1.1. |
 | **Persistence** | Atomic rewrite patterns (temp file + rename) for CSV/JSON; locks where maps are shared (see `credentials.Provider`, `secretstore`, `paramstore`). |
 | **Secret files** | **Load order (same for `/refresh`):** `secrets.csv` (primary), then optional **`secrets.json`** (overrides (region, name)), then **seed defaults** for missing demo names. `secrets.json` can be absent. |
-| **Parameter files** | Same idea: `parameters.csv` then optional **`parameters.json`** (overrides (region, name)); no seed. See **README** and `paramstore` / `ssm` packages. |
+| **Parameter files** | Same idea: `parameters.csv` then optional **`parameters.json`** (overrides (region, name)); no seed. See **`docs/GUIDE.md`** and `paramstore` / `ssm` packages. |
 | **Health** | `GET/HEAD /health` — no auth, plain `ok` body for orchestration. |
-| **README** | `GET/HEAD /readme` (plain text) and `/readme.html` (HTML) — no auth; serves the embedded repository `README.md` (`internal/readme`). |
+| **Guide** | `GET/HEAD /readme` (plain text) and `/readme.html` (HTML) — no auth; serves the embedded `docs/GUIDE.md` (`internal/readme`). |
 | **Console** | `/console/` — authenticated web management UI (`internal/console`). Session cookie + CSRF; not part of the AWS SigV4 data plane. |
 | **Refresh** | `GET/POST /refresh` — reload credentials, secret store, parameter store, **IAM** `iam.json`, and **EC2** `state.json` from disk; extend `awsserver.Refresher` when new file-backed state exists. |
-| **Container** | `Dockerfile` — multi-stage, static binary (console UI embedded), `TWISTER_DATA_PATH=/app`, non-root `twister` user. **`make run`** uses **`mapPath`** from `server.json` (and `go run ./cmd/mappath`) to bind-mount a host path to `/app` — not the repo root by default; see `README.md`. Console is on the same published port at `/console/`. |
+| **Container** | `Dockerfile` — multi-stage, static binary (console UI embedded), `TWISTER_DATA_PATH=/app`, non-root `twister` user. **`make run`** uses **`mapPath`** from `server.json` (and `go run ./cmd/mappath`) to bind-mount a host path to `/app` — not the repo root by default; see `docs/GUIDE.md`. Console is on the same published port at `/console/`. |
 | **AI / contributor docs** | This file: `.agents/AI_CODING_GUIDE.md` |
 
-**Adding a new JSON 1.1 service:** implement `awsserver.Service` (`ServiceName`, `Handle`), register in `NewRouter` from `main`, allow the service name in `sigv4` if a new scope is needed, add tests, update `README.md`.
+**Adding a new JSON 1.1 service:** implement `awsserver.Service` (`ServiceName`, `Handle`), register in `NewRouter` from `main`, allow the service name in `sigv4` if a new scope is needed, add tests, update `docs/GUIDE.md`.
 
-**Adding a new IAM / EC2 / SQS / STS Query action:** extend the relevant package (`internal/iam`, `internal/ec2`, `internal/sqs`, `internal/sts`), align XML/errors with AWS docs where reasonable, add tests, update `README.md`.
+**Adding a new IAM / EC2 / SQS / STS Query action:** extend the relevant package (`internal/iam`, `internal/ec2`, `internal/sqs`, `internal/sts`), align XML/errors with AWS docs where reasonable, add tests, update `docs/GUIDE.md`.
 
 ---
 
@@ -61,11 +61,12 @@ When adding a feature, prefer matching **AWS’s documented** request/response s
 
 ---
 
-## 5. README.md
+## 5. README.md and docs/GUIDE.md
 
-- When a change is **user-visible** (new env var, new endpoint, new CLI example, new Docker/Make target, data file format, or breaking behavior), **update `README.md`** in the same change so users can operate Twister without reading source.
-- Keep README accurate with **defaults** (`server.json`, ports, `dataPath`, file names).
-- A short **pointer** to this guide appears in `README.md` (Layout table).
+- When a change is **user-visible** (new env var, new endpoint, new CLI example, new Docker/Make target, data file format, or breaking behavior), **update `docs/GUIDE.md`** in the same change so users can operate Twister without reading source.
+- `README.md` is a short introduction. Update it only when the quick start, supported services or limits change.
+- Keep both accurate with **defaults** (`server.json`, ports, `dataPath`, file names).
+- A short **pointer** to this guide appears in `docs/GUIDE.md` (Layout table).
 
 ---
 
@@ -74,7 +75,7 @@ When adding a feature, prefer matching **AWS’s documented** request/response s
 - **Local:** `go run ./cmd/twister` from repo root.
 - **Tests:** `make test`
 - **Docker image:** `make build`
-- **Run container (dev):** `make run` — host path = **`mapPath`** in `server.json` (optional `SERVER_JSON=…` for which file to read), SELinux **`:z`**, and `--user` — see `README.md` and `Makefile` (`make stop`, `IMAGE`, `TAG`, `PORT`, `CONTAINER_NAME`).
+- **Run container (dev):** `make run` — host path = **`mapPath`** in `server.json` (optional `SERVER_JSON=…` for which file to read), SELinux **`:z`**, and `--user` — see `docs/GUIDE.md` and `Makefile` (`make stop`, `IMAGE`, `TAG`, `PORT`, `CONTAINER_NAME`).
 
 ---
 

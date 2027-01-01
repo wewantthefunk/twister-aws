@@ -15,7 +15,7 @@ var (
 	tableSepRE = regexp.MustCompile(`^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$`)
 )
 
-// MarkdownToHTML converts a Markdown subset used by the Twister README into HTML.
+// MarkdownToHTML converts a Markdown subset used by the Twister guide into HTML.
 // It covers ATX headings, paragraphs, fenced code, GFM tables, lists, thematic
 // breaks, inline code, emphasis, and links. Text is HTML-escaped.
 func MarkdownToHTML(md string) string {

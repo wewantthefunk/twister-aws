@@ -60,7 +60,7 @@ When working in **twister-aws**, prioritize:
 | Priority | Path | Why |
 |----------|------|-----|
 | 1 | `.agents/AI_CODING_GUIDE.md` | Intent, layout table, AWS-emulation scope, patterns |
-| 2 | `README.md` | User-visible behavior, env, examples |
+| 2 | `README.md`, `docs/GUIDE.md` | Introduction; user-visible behavior, env, examples |
 | 3 | `cmd/twister` | `main` wiring |
 | 4 | `internal/` | Product logic by service area |
 | 5 | `Makefile` | `test`, `build`, `run` |
