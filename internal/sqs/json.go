@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/christian/twister/internal/s3buckets"
+	"github.com/wewantthefunk/twister-aws/internal/s3buckets"
 )
 
 // AWS CLI v2+ uses the Amazon SQS JSON protocol by default: Content-Type application/x-amz-json-1.0

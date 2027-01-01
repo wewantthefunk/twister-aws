@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/christian/twister/internal/credentials"
+	"github.com/wewantthefunk/twister-aws/internal/credentials"
 )
 
 func TestIsBootstrapCreateAccessKey(t *testing.T) {

@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/christian/twister/internal/config"
+	"github.com/wewantthefunk/twister-aws/internal/config"
 )
 
 func main() {

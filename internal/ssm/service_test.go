@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/christian/twister/internal/awsserver"
-	"github.com/christian/twister/internal/paramstore"
+	"github.com/wewantthefunk/twister-aws/internal/awsserver"
+	"github.com/wewantthefunk/twister-aws/internal/paramstore"
 )
 
 func testParamCSV(t *testing.T) string {

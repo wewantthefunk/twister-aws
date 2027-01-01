@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/christian/twister/internal/credentials"
+	"github.com/wewantthefunk/twister-aws/internal/credentials"
 )
 
 // Service handles IAM Query API requests (form-encoded) after SigV4 verification.

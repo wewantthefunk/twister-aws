@@ -8,14 +8,14 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/christian/twister/internal/awsserver"
-	"github.com/christian/twister/internal/ec2"
-	"github.com/christian/twister/internal/iam"
-	"github.com/christian/twister/internal/lambda"
-	"github.com/christian/twister/internal/paramstore"
-	"github.com/christian/twister/internal/s3buckets"
-	"github.com/christian/twister/internal/secretstore"
-	"github.com/christian/twister/internal/sqs"
+	"github.com/wewantthefunk/twister-aws/internal/awsserver"
+	"github.com/wewantthefunk/twister-aws/internal/ec2"
+	"github.com/wewantthefunk/twister-aws/internal/iam"
+	"github.com/wewantthefunk/twister-aws/internal/lambda"
+	"github.com/wewantthefunk/twister-aws/internal/paramstore"
+	"github.com/wewantthefunk/twister-aws/internal/s3buckets"
+	"github.com/wewantthefunk/twister-aws/internal/secretstore"
+	"github.com/wewantthefunk/twister-aws/internal/sqs"
 )
 
 //go:embed static/*

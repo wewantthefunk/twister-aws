@@ -4,11 +4,11 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"github.com/christian/twister/internal/credentials"
-	"github.com/christian/twister/internal/ec2"
-	"github.com/christian/twister/internal/iam"
-	"github.com/christian/twister/internal/paramstore"
-	"github.com/christian/twister/internal/secretstore"
+	"github.com/wewantthefunk/twister-aws/internal/credentials"
+	"github.com/wewantthefunk/twister-aws/internal/ec2"
+	"github.com/wewantthefunk/twister-aws/internal/iam"
+	"github.com/wewantthefunk/twister-aws/internal/paramstore"
+	"github.com/wewantthefunk/twister-aws/internal/secretstore"
 )
 
 // Refresher reloads file-backed state (credentials CSV, secrets CSV/JSON, parameters CSV/JSON).

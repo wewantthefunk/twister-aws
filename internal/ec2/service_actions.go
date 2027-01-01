@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/christian/twister/internal/credentials"
+	"github.com/wewantthefunk/twister-aws/internal/credentials"
 )
 
 var errDupKeyPair = errors.New("ec2: duplicate key pair")

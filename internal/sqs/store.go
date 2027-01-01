@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/christian/twister/internal/s3buckets"
+	"github.com/wewantthefunk/twister-aws/internal/s3buckets"
 )
 
 // Manager stores each queue as one JSON file: Root/{region}/{queueName}.json

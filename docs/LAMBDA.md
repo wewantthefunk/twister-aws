@@ -113,4 +113,4 @@ With Twister running on **`127.0.0.1:8080`** and Docker available:
 - **`test/test-lambda-cli.sh`** — `docker build` + `aws lambda create-function` / `invoke` / `delete-function`
 - **`test/test-lambda-python.sh`** — venv, boto3, `docker build`, then **`test/lambda_invoke_boto3.py`**
 
-The image is defined in **`test/Dockerfile.lambda-smoke`** (`ENTRYPOINT` **`cat`**, matching the stdin/stdout contract). See the root **`README.md`** **Tests** section for a short summary.
+The image is defined in **`test/Dockerfile.lambda-smoke`** (`ENTRYPOINT` **`cat`**, matching the stdin/stdout contract). See the **Tests** section of **`docs/GUIDE.md`** for a short summary.

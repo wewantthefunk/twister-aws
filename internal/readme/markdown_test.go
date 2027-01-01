@@ -56,8 +56,8 @@ func TestMarkdownToHTML_rejectsUnsafeLinks(t *testing.T) {
 	}
 }
 
-func TestMarkdownToHTML_repoREADME(t *testing.T) {
-	path := filepath.Join("..", "..", "README.md")
+func TestMarkdownToHTML_repoGuide(t *testing.T) {
+	path := filepath.Join("..", "..", "docs", "GUIDE.md")
 	b, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -71,10 +71,10 @@ func TestMarkdownToHTML_repoREADME(t *testing.T) {
 		`href="https://docs.aws.amazon.com/IAM/latest/APIReference/API_CreateAccessKey.html"`,
 	} {
 		if !strings.Contains(got, want) {
-			t.Fatalf("repo README HTML missing %q", want)
+			t.Fatalf("repo guide HTML missing %q", want)
 		}
 	}
 	if strings.Contains(got, "<script>") {
-		t.Fatal("repo README HTML contained a script tag")
+		t.Fatal("repo guide HTML contained a script tag")
 	}
 }
