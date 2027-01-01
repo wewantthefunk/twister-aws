@@ -68,20 +68,24 @@ stop:
 
 # Create an access key on Twister and print exports. Load into your shell with:
 #   eval "$(make initial)"
-# Bootstrap flow: remove local credentials files, sign with temporary credentials,
-# refresh Twister state, then create a fresh access key pair on Twister.
+# The first key needs no credentials. If Twister already has keys, the call is signed with your
+# current AWS credentials, which must match one of them. Existing keys are never removed.
 # Note: exports inside `make` do not affect your parent shell; this target prints
 # export commands so `eval "$(make initial)"` applies them to your current terminal.
 initial:
-	@rm -f credentials.csv data/credentials.csv; \
-	curl -fsS -X POST "$(TWISTER_ENDPOINT)/refresh" >/dev/null; \
-	out=$$(AWS_ACCESS_KEY_ID=bootstrap-temp \
-		AWS_SECRET_ACCESS_KEY=bootstrap-temp \
-		aws iam create-access-key \
+	@state=$$(curl -fsS -X POST "$(TWISTER_ENDPOINT)/refresh") || { echo "No response from Twister at $(TWISTER_ENDPOINT). Is it running?" >&2; exit 1; }; \
+	if [[ "$$state" =~ \"accessKeys\":[[:space:]]*0[,}[:space:]] ]]; then \
+	  unset AWS_PROFILE AWS_SESSION_TOKEN; \
+	  export AWS_ACCESS_KEY_ID=bootstrap-temp AWS_SECRET_ACCESS_KEY=bootstrap-temp; \
+	fi; \
+	out=$$(aws iam create-access-key \
 		--endpoint-url "$(TWISTER_ENDPOINT)" \
 		--region "$${AWS_REGION:-us-east-1}" \
 		--query 'AccessKey.[AccessKeyId,SecretAccessKey]' \
-		--output text); \
+		--output text) || { \
+	  echo "Could not create a key. If Twister already has keys, set AWS_ACCESS_KEY_ID and" >&2; \
+	  echo "AWS_SECRET_ACCESS_KEY to a row in its credentials.csv, then try again." >&2; \
+	  exit 1; }; \
 	IFS=$$'\t' read -r ak sk <<< "$$out"; \
 	printf 'export AWS_ACCESS_KEY_ID=%s\n' "$$ak"; \
 	printf 'export AWS_SECRET_ACCESS_KEY=%s\n' "$$sk"
