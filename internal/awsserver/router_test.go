@@ -14,7 +14,7 @@ import (
 
 type stubSvc struct{ name string }
 
-func (s *stubSvc) ServiceName() string { return s.name }
+func (s *stubSvc) ServiceName() string                                       { return s.name }
 func (s *stubSvc) Handle(http.ResponseWriter, *http.Request, string, []byte) {}
 
 type stubSecrets struct{}
